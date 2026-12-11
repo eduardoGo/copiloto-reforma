@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 from fastapi import Body, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, Response
@@ -48,7 +48,8 @@ class BrandingUpdatePayload(OfficeBranding):
 
 
 class OfxTogglePayload(BaseModel):
-    active: bool
+    active: Optional[bool] = None
+    decision: Optional[Literal["confirmar", "descartar", "pendente"]] = None
     legal_reason: Optional[str] = Field(default=None, max_length=220)
 
 
@@ -339,6 +340,17 @@ def update_editorial(dossier_id: str, patch: dict[str, Any] = Body(...)) -> Doss
         validated = EditorialConfig.model_validate(merged)
     except Exception as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    text_keys = {
+        "verdict_eyebrow",
+        "verdict_title",
+        "verdict_desc",
+        "table_note",
+        "action_steps",
+        "audit_footer",
+        "page2_badge",
+    }
+    if any(k in text_keys for k in patch):
+        state.editorial_customized = True
     state.editorial = validated
     state.updated_at = now_iso()
     return _get_storage().save_dossier(state)
@@ -355,15 +367,42 @@ def toggle_anonymization(dossier_id: str, payload: AnonymizationTogglePayload) -
 @app.patch("/api/dossiers/{dossier_id}/ofx/{item_id}", response_model=DossieState)
 def toggle_ofx_item(dossier_id: str, item_id: str, payload: OfxTogglePayload) -> DossieState:
     state = _require_dossier(dossier_id)
+    if payload.decision is None and payload.active is None:
+        raise HTTPException(status_code=422, detail="Informe 'decision' ou 'active'.")
+
     found = False
     for item in state.inputs.ofx_items:
         if item.id == item_id:
-            if item.status == "conciliado_xml" and payload.active:
-                raise HTTPException(
-                    status_code=400,
-                    detail="Despesa já vinculada a Nota Fiscal não pode ser incluída novamente no extrato.",
-                )
-            item.active = payload.active
+            if payload.decision == "confirmar" or (payload.decision is None and payload.active is True):
+                if item.status == "conciliado_xml":
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Despesa já vinculada a Nota Fiscal não pode ser incluída novamente no extrato.",
+                    )
+                item.active = True
+                item.decision_source = "contador"
+            elif payload.decision == "descartar":
+                if item.status == "conciliado_xml":
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Despesa já vinculada a Nota Fiscal permanece bloqueada no extrato.",
+                    )
+                item.active = False
+                item.status = "descartado"
+                item.decision_source = "contador"
+            elif payload.decision == "pendente":
+                if item.status == "conciliado_xml":
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Despesa já vinculada a Nota Fiscal não pode voltar para pendente.",
+                    )
+                item.active = False
+                item.status = "revisao"
+                item.decision_source = "contador"
+            else:
+                item.active = False
+                item.decision_source = "contador"
+
             if payload.legal_reason is not None:
                 item.legal_reason = payload.legal_reason
             found = True
@@ -371,6 +410,11 @@ def toggle_ofx_item(dossier_id: str, item_id: str, payload: OfxTogglePayload) ->
     if not found:
         raise HTTPException(status_code=404, detail=f"Item do extrato '{item_id}' não encontrado.")
     state.calculated = calculate_dossier(state.inputs)
+    if not state.editorial_customized:
+        prev_blocks = state.editorial.blocks.model_copy()
+        new_ed = generate_default_editorial(state.inputs, state.calculated)
+        new_ed.blocks = prev_blocks
+        state.editorial = new_ed
     state.updated_at = now_iso()
     return _get_storage().save_dossier(state)
 

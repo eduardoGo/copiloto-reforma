@@ -146,6 +146,29 @@ button, .btn-primary, .btn-secondary, .btn-outline {
 .ofx-status.discarded { background: #e2e8f0; color: #475569; }
 .ofx-status.matched { background: #e0e7ff; color: #3730a3; }
 
+.pending-alert {
+  background: #fffbeb;
+  border: 1px solid #fcd34d;
+  border-left: 4px solid #d97706;
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 11px;
+  color: #78350f;
+  line-height: 1.38;
+}
+.pending-alert.hidden { display: none; }
+.ofx-actions { display: flex; gap: 6px; margin-top: 4px; flex-wrap: wrap; }
+.btn-ofx-confirm {
+  font-size: 10.5px; font-weight: 700; padding: 4px 8px; border-radius: 6px;
+  border: 1px solid #059669; background: #ecfdf5; color: #047857; cursor: pointer;
+}
+.btn-ofx-confirm:hover { background: #d1fae5; }
+.btn-ofx-discard {
+  font-size: 10.5px; font-weight: 600; padding: 4px 8px; border-radius: 6px;
+  border: 1px solid #cbd5e1; background: #f8fafc; color: #475569; cursor: pointer;
+}
+.btn-ofx-discard:hover { background: #e2e8f0; }
+
 .form-section { display: flex; flex-direction: column; gap: 8px; padding-bottom: 12px; border-bottom: 1px solid var(--border); }
 .form-section h4 { font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.4px; color: var(--primary); margin-top: 4px; }
 .field { display: flex; flex-direction: column; gap: 3px; flex: 1; }

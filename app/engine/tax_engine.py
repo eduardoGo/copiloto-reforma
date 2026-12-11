@@ -44,6 +44,12 @@ def fmt_brl(value: float, decimals: int = 0) -> str:
     return f"{sign}R$ {formatted}"
 
 
+def _fmt_compact_brl(value: float) -> str:
+    if abs(value) >= 1000.0:
+        return f"R$ {value / 1000.0:.1f} mil".replace(".", ",")
+    return fmt_brl(value)
+
+
 def _resolve_simples_anexo(inputs: DossieInputs) -> tuple[str, float]:
     fator_r = (inputs.annual_payroll / inputs.annual_revenue) if inputs.annual_revenue > 0 else 0.0
     if inputs.simples_anexo_override:
@@ -62,13 +68,15 @@ def _aggregate_ofx(inputs: DossieInputs) -> OfxSummary:
     eligible_count = 0
     review_count = 0
     discarded_total = 0.0
+    pending_total = 0.0
+    pending_count = 0
 
     for item in inputs.ofx_items:
         if item.status == "conciliado_xml":
             continue
-        if item.status == "elegivel":
+        if item.status == "elegivel" or item.active:
             eligible_count += 1
-        elif item.status == "revisao":
+        elif item.status == "revisao" and not item.active:
             review_count += 1
 
         if item.active:
@@ -102,6 +110,9 @@ def _aggregate_ofx(inputs: DossieInputs) -> OfxSummary:
                     }
                 groups_map[key]["item_ids"].append(item.id)
                 groups_map[key]["annual_amount"] += item.annual_amount
+            elif item.status == "revisao":
+                pending_total += item.annual_amount
+                pending_count += 1
             elif item.status == "descartado":
                 discarded_total += item.annual_amount
 
@@ -131,6 +142,9 @@ def _aggregate_ofx(inputs: DossieInputs) -> OfxSummary:
         eligible_item_count=eligible_count,
         review_item_count=review_count,
         discarded_total_annual=round(discarded_total, 2),
+        pending_total_annual=round(pending_total, 2),
+        pending_credit_2027_annual=round(pending_total * inputs.cbs_rate_2027, 2),
+        pending_item_count=pending_count,
         groups=groups,
     )
 
@@ -415,12 +429,20 @@ def calculate_dossier(inputs: DossieInputs) -> CalculatedDossier:
         lr_ofx_2033 = _regular_regime_total(is_real=True, year=2033, credit_base_regular=base_credits_with_ofx)
 
         choose_real = lr_ofx_2027 <= lp_ofx_2027
+        has_material_ofx = ofx_summary.credit_2027_annual >= 1_000.0
         rec_key = "lucro_real_ofx" if choose_real else "lucro_presumido_ofx"
-        rec_label = (
-            "Lucro Real — Formalizado com OFX"
-            if choose_real
-            else "Lucro Presumido — Formalizado com OFX"
-        )
+        if choose_real:
+            rec_label = (
+                "Lucro Real — Formalizado com OFX"
+                if has_material_ofx
+                else "Lucro Real (economia no IRPJ/CSLL)"
+            )
+        else:
+            rec_label = (
+                "Lucro Presumido — Formalizado com OFX"
+                if has_material_ofx
+                else "Lucro Presumido (manutenção)"
+            )
 
         best_2027 = min(lr_ofx_2027, lp_ofx_2027)
         best_2033 = lr_ofx_2033 if choose_real else lp_ofx_2033
@@ -446,7 +468,11 @@ def calculate_dossier(inputs: DossieInputs) -> CalculatedDossier:
             ),
             RegimeRow(
                 regime_key="lucro_presumido_ofx",
-                label="Lucro Presumido — Formalizado (com OFX)",
+                label=(
+                    "Lucro Presumido — Formalizado (com OFX)"
+                    if has_material_ofx
+                    else "Lucro Presumido — XMLs + Extrato"
+                ),
                 is_recommended=(rec_key == "lucro_presumido_ofx"),
                 year_2026=_mk_year_val(None),
                 year_2027=_mk_year_val(lp_ofx_2027, f"{(lp_ofx_2027 / revenue) * 100:.2f}% do faturamento".replace(".", ",")),
@@ -463,7 +489,11 @@ def calculate_dossier(inputs: DossieInputs) -> CalculatedDossier:
             ),
             RegimeRow(
                 regime_key="lucro_real_ofx",
-                label="Lucro Real — Formalizado com OFX",
+                label=(
+                    "Lucro Real — Formalizado com OFX"
+                    if has_material_ofx
+                    else "Lucro Real — XMLs + Extrato"
+                ),
                 is_recommended=(rec_key == "lucro_real_ofx"),
                 year_2026=_mk_year_val(None),
                 year_2027=_mk_year_val(
@@ -506,11 +536,31 @@ def calculate_dossier(inputs: DossieInputs) -> CalculatedDossier:
 
         carga_atual_33 = (lp_hoje_2033 / revenue) * 100.0
         carga_rec_33 = (best_2033 / revenue) * 100.0
+        ir_sav_val = round(irpj_csll_savings if choose_real else 0.0, 2)
+        ofx_sav_val = ofx_summary.credit_2027_annual
+        ir_sav_txt = _fmt_compact_brl(ir_sav_val)
+        ofx_sav_txt = _fmt_compact_brl(ofx_sav_val)
+        mg_str = f"{margin_gain_2027:.2f}".replace(".", ",")
+        if choose_real:
+            kpi0_label = (
+                "Economia imediata em 2027 (Real + OFX)"
+                if has_material_ofx
+                else "Economia em 2027 (Troca p/ Lucro Real)"
+            )
+            kpi0_sub = f"+{mg_str} p.p. na margem · {ir_sav_txt} de IRPJ/CSLL + {ofx_sav_txt} do extrato"
+        else:
+            kpi0_label = (
+                "Economia imediata em 2027 (Créditos OFX)"
+                if has_material_ofx
+                else "Economia em 2027 (Presumido + Extrato)"
+            )
+            kpi0_sub = f"+{mg_str} p.p. na margem · Extrato confirmado: {ofx_sav_txt}/ano"
+
         kpis = [
             KpiMetric(
-                label=f"Economia imediata em 2027 ({'Real' if choose_real else 'Presumido'} + OFX)",
+                label=kpi0_label,
                 value_formatted=f"{fmt_brl(sav_2027)}/ano",
-                subtext=f"+{margin_gain_2027:.2f} ponto percentual direto na margem".replace(".", ","),
+                subtext=kpi0_sub,
                 tone="gain",
             ),
             KpiMetric(
@@ -528,7 +578,7 @@ def calculate_dossier(inputs: DossieInputs) -> CalculatedDossier:
         ]
 
         savings_decomp = SavingsDecomposition(
-            irpj_csll_savings_annual=round(irpj_csll_savings if choose_real else 0.0, 2),
+            irpj_csll_savings_annual=ir_sav_val,
             ofx_savings_2027=ofx_summary.credit_2027_annual,
             ofx_savings_2033=ofx_summary.credit_2033_annual,
             total_savings_2027=round(sav_2027, 2),
@@ -714,51 +764,115 @@ def generate_default_editorial(inputs: DossieInputs, calc: CalculatedDossier) ->
     sav27 = fmt_brl(dec.total_savings_2027)
     sav33 = fmt_brl(dec.total_savings_2033)
     margin_pct = f"{(inputs.lair_annual / inputs.annual_revenue) * 100:.1f}%".replace(".", ",")
-    ir_sav_k = f"{dec.irpj_csll_savings_annual / 1000:.1f}".replace(".", ",")
-    ofx_27_k = f"{dec.ofx_savings_2027 / 1000:.1f}".replace(".", ",")
-    ofx_33_k = f"{dec.ofx_savings_2033 / 1000:.1f}".replace(".", ",")
+    ir_txt = _fmt_compact_brl(dec.irpj_csll_savings_annual)
+    ofx_27_txt = _fmt_compact_brl(dec.ofx_savings_2027)
+    ofx_33_txt = _fmt_compact_brl(dec.ofx_savings_2033)
+    has_material_ofx = dec.ofx_savings_2027 >= 1_000.0
+    pend_n = calc.ofx_summary.pending_item_count
+    pend_tot = fmt_brl(calc.ofx_summary.pending_total_annual)
+    pend_c27 = fmt_brl(calc.ofx_summary.pending_credit_2027_annual)
     wc_str = fmt_brl(calc.split_payment.estimated_working_capital)
     choose_real = calc.recommended_regime_key == "lucro_real_ofx"
+    cbs_str = f"{inputs.cbs_rate_2027 * 100:.1f}".replace(".", ",")
+    mg_str = f"{dec.margin_gain_pct_2027:.2f}".replace(".", ",")
 
-    if choose_real:
+    if choose_real and has_material_ofx:
         v_title = "Recomendação: Migrar para Lucro Real + Formalizar Despesas do Extrato (OFX)"
-        v_desc = (
-            f"A partir de 2027, tanto o Lucro Presumido quanto o Lucro Real entram na mesma regra da CBS "
-            f"({inputs.cbs_rate_2027 * 100:.1f}%). Como sua margem líquida real ({margin_pct}) é menor do que a presumida pelo governo "
-            f"(8%–12%), migrar para o Lucro Real e capturar os créditos achados no extrato bancário gera {sav27}/ano de economia "
-            f"já em 2027 (+{dec.margin_gain_pct_2027:.2f} p.p. no lucro) e {sav33}/ano em 2033."
-        ).replace(".", ",", 1)
-        # Reformat percentages cleanly
-        cbs_str = f"{inputs.cbs_rate_2027 * 100:.1f}".replace(".", ",")
-        mg_str = f"{dec.margin_gain_pct_2027:.2f}".replace(".", ",")
+        pend_clause = (
+            f" Itens pendentes ({pend_n}, {pend_tot}/ano) contam R$ 0 até aprovação."
+            if pend_n > 0
+            else ""
+        )
         v_desc = (
             f"A partir de 2027, tanto o Lucro Presumido quanto o Lucro Real entram na mesma regra da CBS ({cbs_str}%). "
             f"Como sua margem líquida real ({margin_pct}) é menor do que a presumida pelo governo (8%–12%), migrar para o "
-            f"Lucro Real e capturar os créditos achados no extrato bancário gera {sav27}/ano de economia já em 2027 "
-            f"(+{mg_str} ponto percentual direto no lucro) e {sav33}/ano em 2033."
+            f"Lucro Real e capturar os créditos do extrato gera {sav27}/ano de economia em 2027 "
+            f"(+{mg_str} ponto percentual no lucro) e {sav33}/ano em 2033.{pend_clause}"
         )
         t_note = (
-            f"São duas fontes combinadas: R$ {ir_sav_k} mil/ano vêm da troca para o Lucro Real (pagar IRPJ/CSLL sobre a margem "
-            f"real de {margin_pct}, e não sobre a presumida), mais R$ {ofx_27_k} mil/ano em 2027 (subindo para R$ {ofx_33_k} mil/ano em 2033) "
-            f"ao formalizar com nota fiscal os {ofx_tot}/ano gastos sem NF no extrato bancário."
+            f"São duas fontes combinadas: {ir_txt}/ano vêm da troca para o Lucro Real (IRPJ/CSLL sobre a margem "
+            f"real de {margin_pct}, e não a presumida), mais {ofx_27_txt}/ano em 2027 ({ofx_33_txt}/ano em 2033) "
+            f"ao formalizar com NF os {ofx_tot}/ano do extrato bancário."
         )
         s1 = ActionStep(
             title="Avaliar a migração para o Lucro Real na virada de janeiro/2027:",
             body=(
                 f"Só a troca de regime de IRPJ/CSLL (de lucro presumido para lucro real de {margin_pct}) gera economia "
-                f"estimada de R$ {ir_sav_k} mil/ano, exigindo escrituração contábil completa — já estruturada pelo escritório."
+                f"estimada de {ir_txt}/ano, exigindo escrituração contábil completa — já estruturada pelo escritório."
             ),
         )
-    else:
-        v_title = "Recomendação: Manter Lucro Presumido + Formalizar Despesas do Extrato (OFX)"
+        s2 = ActionStep(
+            title=f"Exigir CT-e e NF-e/NFS-e nos {ofx_tot}/ano do extrato bancário (OFX):",
+            body=(
+                f"Travar pagamentos de frete autônomo/transportadora, oficina e locação sem documento fiscal idôneo "
+                f"libera +{ofx_27_txt}/ano de crédito em 2027 (e +{ofx_33_txt}/ano em 2033) direto no fluxo de apuração."
+            ),
+        )
+        page2_badge = "Virada Jan/2027 · Lucro Real + OFX"
+    elif choose_real:
+        v_title = "Recomendação: Migrar para Lucro Real (economia vem do IRPJ/CSLL)"
+        pend_clause = (
+            f" {pend_n} itens pendentes ({pend_tot}/ano) contam R$ 0 até o aval."
+            if pend_n > 0
+            else ""
+        )
         v_desc = (
-            f"Com a margem operacional atual ({margin_pct}), o Lucro Presumido permanece competitivo no IRPJ/CSLL, mas a "
-            f"formalização dos gastos sem nota no extrato ({ofx_tot}/ano) gera {c27}/ano de economia em CBS já em 2027 "
-            f"e {c33}/ano em 2033 dentro da mesma regra não cumulativa."
+            f"Com margem líquida real ({margin_pct}) abaixo da presumida (8%–12%), migrar para o Lucro Real reduz o "
+            f"IRPJ/CSLL em {ir_txt}/ano — gerando {sav27}/ano de economia em 2027 (+{mg_str} p.p. na margem) e "
+            f"{sav33}/ano em 2033. O extrato confirmado soma só {ofx_27_txt}/ano em 2027.{pend_clause}"
+        )
+        pend_note = (
+            f" {pend_n} itens pendentes ({pend_tot}/ano) contam R$ 0 até confirmação."
+            if pend_n > 0
+            else ""
         )
         t_note = (
-            f"A economia vem diretamente da formalização com NF-e/CT-e dos {ofx_tot}/ano mapeados no extrato bancário "
-            f"(+{c27}/ano em 2027 e +{c33}/ano em 2033), mantendo a previsibilidade do IRPJ/CSLL presumido."
+            f"Quase toda a economia vem do IRPJ/CSLL no Lucro Real ({ir_txt}/ano sobre margem real de {margin_pct}); "
+            f"o extrato confirmado hoje soma apenas {ofx_27_txt}/ano em 2027 ({ofx_33_txt}/ano em 2033).{pend_note}"
+        )
+        s1 = ActionStep(
+            title="Avaliar a migração para o Lucro Real na virada de janeiro/2027:",
+            body=(
+                f"Só a troca de regime de IRPJ/CSLL (de lucro presumido para lucro real de {margin_pct}) gera economia "
+                f"estimada de {ir_txt}/ano, exigindo escrituração contábil completa — já estruturada pelo escritório."
+            ),
+        )
+        if pend_n > 0:
+            s2 = ActionStep(
+                title=f"Revisar {pend_n} itens pendentes no extrato ({pend_tot}/ano · R$ 0):",
+                body=(
+                    f"Essas {pend_n} despesas estão fora do cálculo hoje. Confirmando nota fiscal e vínculo operacional, "
+                    f"podem liberar até +{pend_c27}/ano extras em 2027 (somados aos {ofx_27_txt}/ano já ativos)."
+                ),
+            )
+        else:
+            s2 = ActionStep(
+                title=f"Formalizar notas fiscais nos {ofx_tot}/ano do extrato bancário:",
+                body=(
+                    f"Exigir documento fiscal idôneo nos gastos já elegíveis mantém +{ofx_27_txt}/ano de crédito em 2027 "
+                    f"(e +{ofx_33_txt}/ano em 2033) direto na apuração da CBS/IBS."
+                ),
+            )
+        page2_badge = "Virada Jan/2027 · Foco IRPJ/CSLL"
+    else:
+        v_title = (
+            "Recomendação: Manter Lucro Presumido + Formalizar Despesas do Extrato (OFX)"
+            if has_material_ofx
+            else "Recomendação: Manter Lucro Presumido (aguardando revisão do extrato)"
+        )
+        pend_clause = (
+            f" {pend_n} itens pendentes ({pend_tot}/ano) permanecem fora do cálculo (R$ 0) até o aval."
+            if pend_n > 0
+            else ""
+        )
+        v_desc = (
+            f"Com a margem operacional atual ({margin_pct}), o Lucro Presumido permanece competitivo no IRPJ/CSLL, e a "
+            f"formalização dos gastos confirmados no extrato ({ofx_tot}/ano) gera {c27}/ano de economia em CBS em 2027 "
+            f"e {c33}/ano em 2033.{pend_clause}"
+        )
+        t_note = (
+            f"A economia vem dos {ofx_tot}/ano confirmados no extrato bancário "
+            f"(+{c27}/ano em 2027 e +{c33}/ano em 2033), mantendo o IRPJ/CSLL presumido."
         )
         s1 = ActionStep(
             title="Confirmar manutenção do Lucro Presumido na apuração de IRPJ/CSLL:",
@@ -767,6 +881,14 @@ def generate_default_editorial(inputs: DossieInputs, calc: CalculatedDossier) ->
                 "que justifique migração futura ao Lucro Real."
             ),
         )
+        s2 = ActionStep(
+            title=f"Exigir CT-e e NF-e/NFS-e nos {ofx_tot}/ano do extrato bancário (OFX):",
+            body=(
+                f"Travar pagamentos sem documento fiscal idôneo libera +{ofx_27_txt}/ano de crédito em 2027 "
+                f"(e +{ofx_33_txt}/ano em 2033) direto no fluxo de apuração."
+            ),
+        )
+        page2_badge = "Virada Jan/2027 · Otimização OFX" if has_material_ofx else "Virada Jan/2027 · Revisão OFX"
 
     return EditorialConfig(
         verdict_eyebrow="Oportunidade de Ganho de Margem",
@@ -775,13 +897,7 @@ def generate_default_editorial(inputs: DossieInputs, calc: CalculatedDossier) ->
         table_note=t_note[:320],
         action_steps=[
             s1,
-            ActionStep(
-                title=f"Exigir CT-e e NF-e/NFS-e nos {ofx_tot}/ano do extrato bancário (OFX):",
-                body=(
-                    f"Travar pagamentos de frete autônomo/transportadora, oficina e locação sem documento fiscal idôneo "
-                    f"libera +R$ {ofx_27_k} mil/ano de crédito em 2027 (e +R$ {ofx_33_k} mil/ano em 2033) direto no fluxo de apuração."
-                ),
-            ),
+            s2,
             ActionStep(
                 title=f"Preparar reserva de {wc_str} de capital de giro e revisar fornecedores do Simples:",
                 body=(
@@ -792,9 +908,9 @@ def generate_default_editorial(inputs: DossieInputs, calc: CalculatedDossier) ->
         ],
         audit_footer=(
             f"Projeção direcional baseada na LC 214/2025 e alíquota de referência da CBS de "
-            f"{inputs.cbs_rate_2027 * 100:.1f}% (Senado, dez/2026). Conferência item a item disponível na Planilha Excel Auditável anexa."
-        ).replace(".", ",")[:240],
-        page2_badge="Virada Jan/2027 · Lucro Real + OFX" if choose_real else "Virada Jan/2027 · Otimização OFX",
+            f"{cbs_str}% (Senado, dez/2026). Conferência item a item disponível na Planilha Excel Auditável anexa."
+        )[:240],
+        page2_badge=page2_badge[:45],
         blocks=EditorialBlocksToggle(
             show_ofx_table=True,
             show_b2b_pricing=False,

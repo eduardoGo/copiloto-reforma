@@ -5,7 +5,7 @@ from __future__ import annotations
 import copy
 from typing import Any, Optional
 
-from app.engine.tax_engine import calculate_dossier, fmt_brl
+from app.engine.tax_engine import calculate_dossier, fmt_brl, generate_default_editorial
 from app.models.dossie_state import DossieState, now_iso
 
 
@@ -177,6 +177,7 @@ def alterar_item_ofx_e_recalcular(
         haystack = f"{item.id} {item.category} {item.group_label} {item.raw_description}".lower()
         if term == item.id.lower() or term in haystack:
             item.active = bool(ativo)
+            item.decision_source = "contador"
             if motivo:
                 item.legal_reason = motivo[:220]
             matched.append(f"{item.group_label} ({fmt_brl(item.annual_amount)})")
@@ -185,6 +186,11 @@ def alterar_item_ofx_e_recalcular(
         return {"ok": False, "mensagem": f"Nenhum item do extrato encontrado com o termo '{item_id_ou_termo}'."}
 
     state.calculated = calculate_dossier(state.inputs)
+    if not state.editorial_customized:
+        prev_blocks = state.editorial.blocks.model_copy()
+        new_ed = generate_default_editorial(state.inputs, state.calculated)
+        new_ed.blocks = prev_blocks
+        state.editorial = new_ed
     state.updated_at = now_iso()
     return {
         "ok": True,
@@ -216,6 +222,7 @@ def atualizar_editorial(state: DossieState, campo: str, valor: str | bool) -> di
             # Revalida via EditorialConfig para garantir invariantes
             ed_validated = type(ed).model_validate(updated.model_dump())
             state.editorial = ed_validated
+            state.editorial_customized = True
             state.updated_at = now_iso()
             return {"ok": True, "campo": key, "valor": getattr(ed_validated, key)}
 
@@ -226,6 +233,7 @@ def atualizar_editorial(state: DossieState, campo: str, valor: str | bool) -> di
         setattr(steps[idx], sub_field, str(valor).strip())
         ed_validated = type(ed).model_validate({**ed.model_dump(), "action_steps": [s.model_dump() for s in steps]})
         state.editorial = ed_validated
+        state.editorial_customized = True
         state.updated_at = now_iso()
         return {"ok": True, "campo": key, "valor": getattr(ed_validated.action_steps[idx], sub_field)}
 

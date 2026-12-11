@@ -143,9 +143,13 @@ def _render_chart_presumido(state: DossieState) -> str:
     dec = state.calculated.savings_decomposition
     sav27_k = f"{dec.total_savings_2027 / 1000:.1f}".replace(".", ",")
     sav33_k = f"{dec.total_savings_2033 / 1000:.1f}".replace(".", ",")
+    has_material_ofx = dec.ofx_savings_2027 >= 1_000.0
     ir_k = f"{dec.irpj_csll_savings_annual / 1000:.1f}".replace(".", ",")
     o27_k = f"{dec.ofx_savings_2027 / 1000:.1f}".replace(".", ",")
     o33_k = f"{dec.ofx_savings_2033 / 1000:.1f}".replace(".", ",")
+    ir_lbl = f"-{ir_k}k" if dec.irpj_csll_savings_annual >= 1_000.0 else f"-{fmt_brl(dec.irpj_csll_savings_annual)}"
+    o27_lbl = f"-{o27_k}k" if dec.ofx_savings_2027 >= 1_000.0 else f"-{fmt_brl(dec.ofx_savings_2027)}"
+    o33_lbl = f"-{o33_k}k" if dec.ofx_savings_2033 >= 1_000.0 else f"-{fmt_brl(dec.ofx_savings_2033)}"
 
     accent = _e(state.branding.accent_color)
     gain = "#059669"
@@ -160,15 +164,21 @@ def _render_chart_presumido(state: DossieState) -> str:
 
     cbs_pct = f"{state.inputs.cbs_rate_2027 * 100:.1f}".replace(".", ",")
     iva_pct = f"{state.inputs.iva_rate_2033 * 100:.0f}"
+    chart_title = (
+        "Economia: Presumido vs. Real + OFX (R$ mil/ano)"
+        if has_material_ofx
+        else "Economia: Presumido vs. Lucro Real (R$ mil/ano)"
+    )
+    rec_legend = "Real + OFX (Recomendado)" if has_material_ofx else "Real + Extrato (Recomendado)"
 
     return f"""
         <div class="chart-box">
           <div class="chart-header">
-            <div class="chart-title">Economia: Presumido vs. Real + OFX (R$ mil/ano)</div>
+            <div class="chart-title">{chart_title}</div>
             <div class="chart-legend">
               <span><i class="legend-dot" style="background: #64748B;"></i>Presumido Atual</span>
               <span><i class="legend-dot" style="background: {accent};"></i>Real (só XMLs)</span>
-              <span><i class="legend-dot" style="background: {gain};"></i>Real + OFX (Recomendado)</span>
+              <span><i class="legend-dot" style="background: {gain};"></i>{rec_legend}</span>
             </div>
           </div>
           <svg viewBox="0 0 680 158" width="100%" height="148" role="img" aria-label="Gráfico comparativo Presumido vs Real">
@@ -180,7 +190,7 @@ def _render_chart_presumido(state: DossieState) -> str:
             <text x="308" y="56" text-anchor="middle" font-size="8.5" font-weight="700" fill="#047857">Economia 2027:</text>
             <text x="308" y="69" text-anchor="middle" font-size="9.5" font-weight="800" fill="#065F46">-R$ {sav27_k}k/ano</text>
             <text x="171" y="146" text-anchor="middle" font-size="10" font-weight="700" fill="#1E293B">2027 (CBS {cbs_pct}%)</text>
-            <text x="171" y="156" text-anchor="middle" font-size="8.3" fill="#64748B">IRPJ/CSLL (-{ir_k}k) + OFX (-{o27_k}k)</text>
+            <text x="171" y="156" text-anchor="middle" font-size="8.3" fill="#64748B">IRPJ/CSLL ({ir_lbl}) + OFX ({o27_lbl})</text>
             <line x1="366" y1="20" x2="366" y2="148" stroke="#E2E8F0" stroke-width="1" />
             {_bar(386, vals_33[0], "#64748B", "#475569")}
             {_bar(446, vals_33[1], accent, accent)}
@@ -189,7 +199,7 @@ def _render_chart_presumido(state: DossieState) -> str:
             <text x="612" y="62" text-anchor="middle" font-size="8.5" font-weight="700" fill="#047857">Economia 2033:</text>
             <text x="612" y="75" text-anchor="middle" font-size="9.5" font-weight="800" fill="#065F46">-R$ {sav33_k}k/ano</text>
             <text x="472" y="146" text-anchor="middle" font-size="10" font-weight="700" fill="#1E293B">2033 (IVA Pleno {iva_pct}%)</text>
-            <text x="472" y="156" text-anchor="middle" font-size="8.3" fill="#64748B">IRPJ/CSLL (-{ir_k}k) + OFX (-{o33_k}k)</text>
+            <text x="472" y="156" text-anchor="middle" font-size="8.3" fill="#64748B">IRPJ/CSLL ({ir_lbl}) + OFX ({o33_lbl})</text>
           </svg>
         </div>
     """
@@ -392,22 +402,32 @@ def render_dossier_html(state: DossieState) -> str:
             else "Total de Créditos Imediatos Recuperáveis Exigindo CT-e / NF"
         )
         ofx_tot_color = accent if is_simples else "#047857"
+        pend_n = calc.ofx_summary.pending_item_count
+        pend_tot_str = fmt_brl(calc.ofx_summary.pending_total_annual)
+        pend_c27_str = fmt_brl(calc.ofx_summary.pending_credit_2027_annual)
         ofx_intro = (
             f"Identificamos <strong>{ofx_tot_str}/ano</strong> em gastos reais da operação pagos no banco sem nota fiscal vinculada. "
             f"Se você migrar para o regime regular no futuro, exigir nota fiscal nesses gastos vira dinheiro direto em crédito:"
             if is_simples
-            else f"Cruzando 12 meses de movimentação bancária com os XMLs recebidos, encontramos <strong>{ofx_tot_str}/ano</strong> "
-            f"em despesas operacionais elegíveis a crédito pleno pagas sem documento fiscal vinculado:"
+            else f"Cruzando 12 meses de movimentação bancária com os XMLs recebidos, consideramos hoje apenas <strong>{ofx_tot_str}/ano</strong> "
+            f"em despesas confirmadas sem documento fiscal vinculado:"
         )
         discard_block = (
             f'<div class="discard-box"><strong>Corretamente descartados pela auditoria (não geram crédito por lei):</strong> {_e(calc.discarded_summary)}.</div>'
             if is_simples
             else ""
         )
+        pending_block = (
+            f'<div class="pending-box"><strong>Fora do cálculo por precaução (R$ 0 nos totais acima):</strong> '
+            f'{pend_n} despesas do extrato ({pend_tot_str}/ano) aguardam confirmação do contador e não entram nos créditos. '
+            f'Se tiverem NF válida, podem somar até +{pend_c27_str}/ano em 2027.</div>'
+            if pend_n > 0
+            else ""
+        )
         ofx_title = (
             f"{sec_num}. Dinheiro na Mesa: Cruzamento Extrato Bancário (OFX) × Notas Fiscais (XML)"
             if is_simples
-            else f"{sec_num}. Dinheiro na Mesa: Extrato Bancário (OFX) × Notas Fiscais ({ofx_tot_str}/ano sem NF)"
+            else f"{sec_num}. Extrato Bancário (OFX) × Notas Fiscais ({ofx_tot_str}/ano confirmados)"
         )
         page2_sections.append(
             f"""
@@ -434,6 +454,7 @@ def render_dossier_html(state: DossieState) -> str:
               </tbody>
             </table>
             {discard_block}
+            {pending_block}
             """
         )
         sec_num += 1
@@ -699,6 +720,7 @@ def render_dossier_html(state: DossieState) -> str:
     .legend-dot {{ display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 4px; vertical-align: middle; }}
     code.tag {{ background: #F1F5F9; border: 1px solid #CBD5E1; border-radius: 3px; padding: 1px 4px; font-family: "Courier New", monospace; font-size: 8.7px; color: #334155; }}
     .discard-box {{ background: #F8FAFC; border: 1px dashed #94A3B8; border-radius: 5px; padding: 6px 10px; font-size: 9.4px; color: var(--text-muted); margin-bottom: 11px; line-height: 1.35; }}
+    .pending-box {{ background: #FFFBEB; border: 1px solid #FCD34D; border-left: 3.5px solid #D97706; border-radius: 5px; padding: 5px 9px; font-size: 9px; color: #78350F; margin-bottom: 9px; line-height: 1.32; }}
     .compare-grid {{ display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 11px; }}
     .compare-card {{ border: 1px solid var(--border); border-radius: 7px; padding: 9px 11px; background: var(--bg-neutral); }}
     .compare-card.winner {{ background: var(--gain-bg); border: 1.5px solid var(--gain); }}

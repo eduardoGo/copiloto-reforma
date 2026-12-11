@@ -67,6 +67,7 @@ class OfxAuditItem(BaseModel):
     status: Literal["elegivel", "descartado", "revisao", "conciliado_xml"] = "elegivel"
     legal_reason: str = Field(..., min_length=2, max_length=220)
     active: bool = True
+    decision_source: Literal["auto", "contador"] = "auto"
     matched_xml_key: Optional[str] = None
 
 
@@ -205,6 +206,9 @@ class OfxSummary(BaseModel):
     eligible_item_count: int
     review_item_count: int
     discarded_total_annual: float
+    pending_total_annual: float = 0.0
+    pending_credit_2027_annual: float = 0.0
+    pending_item_count: int = 0
     groups: list[OfxGroupRow]
 
 
@@ -285,4 +289,5 @@ class DossieState(BaseModel):
     inputs: DossieInputs
     calculated: CalculatedDossier
     editorial: EditorialConfig
+    editorial_customized: bool = False
     chat_history: list[ChatMessage] = Field(default_factory=list)

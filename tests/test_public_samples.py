@@ -105,7 +105,44 @@ def test_api_public_samples_1clique_upload_manual_pdf_e_excel(client: TestClient
     assert len(state.inputs.simples_suppliers) >= 1
     assert len(state.inputs.ofx_items) >= 10
 
-    # PDF gerado tem exatamente 2 páginas sem overflow
+    # Transparência quando maior parte do OFX está pendente e economia vem do IRPJ/CSLL
+    assert state.calculated.ofx_summary.pending_item_count >= 5
+    assert state.calculated.ofx_summary.pending_total_annual > 0
+    assert state.calculated.ofx_summary.pending_credit_2027_annual > 0
+    assert "Real + OFX" not in state.calculated.kpis[0].label
+    assert "IRPJ/CSLL" in state.calculated.kpis[0].subtext
+
+    html_out = client.get(f"/api/dossiers/{state.id}/preview.html").text
+    assert "0,0 mil" not in html_out
+    assert "0,0k" not in html_out
+    assert "Fora do cálculo por precaução" in html_out
+
+    # Confirmar 1 item pendente e descartar outro via API
+    rev_items = [it for it in state.inputs.ofx_items if it.status == "revisao" and not it.active]
+    assert len(rev_items) >= 2
+    first_rev, second_rev = rev_items[0], rev_items[1]
+    base_eligible = state.calculated.ofx_summary.eligible_total_annual
+    base_pending = state.calculated.ofx_summary.pending_item_count
+
+    r_conf = client.patch(f"/api/dossiers/{state.id}/ofx/{first_rev.id}", json={"decision": "confirmar"})
+    assert r_conf.status_code == 200
+    conf_state = r_conf.json()
+    assert conf_state["calculated"]["ofx_summary"]["pending_item_count"] == base_pending - 1
+    assert conf_state["calculated"]["ofx_summary"]["eligible_total_annual"] == pytest.approx(base_eligible + first_rev.annual_amount)
+    updated_first = next(it for it in conf_state["inputs"]["ofx_items"] if it["id"] == first_rev.id)
+    assert updated_first["decision_source"] == "contador"
+    assert updated_first["active"] is True
+
+    r_disc = client.patch(f"/api/dossiers/{state.id}/ofx/{second_rev.id}", json={"decision": "descartar"})
+    assert r_disc.status_code == 200
+    disc_state = r_disc.json()
+    assert disc_state["calculated"]["ofx_summary"]["pending_item_count"] == base_pending - 2
+    assert disc_state["calculated"]["ofx_summary"]["eligible_total_annual"] == pytest.approx(base_eligible + first_rev.annual_amount)
+    updated_second = next(it for it in disc_state["inputs"]["ofx_items"] if it["id"] == second_rev.id)
+    assert updated_second["status"] == "descartado"
+    assert updated_second["active"] is False
+
+    # PDF gerado tem exatamente 2 páginas sem overflow mesmo com a caixa de pendências
     pdf_res = export_dossier_pdf(state)
     assert pdf_res.pdf_pages == 2
     assert all(d.scroll_h == d.client_h and d.scroll_w == d.client_w for d in pdf_res.diagnostics)

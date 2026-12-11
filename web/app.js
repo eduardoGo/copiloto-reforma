@@ -133,6 +133,23 @@ function syncClientSelect(state) {
   sel.value = optVal;
 }
 
+async function sendOfxDecision(itemId, bodyPayload, onError) {
+  setStatus("Recalculando relatório...");
+  try {
+    const updated = await apiJson(`/api/dossiers/${currentState.id}/ofx/${itemId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(bodyPayload),
+    });
+    renderStateToControls(updated);
+    setStatus(`Relatório atualizado — Crédito 2027: ${fmtBRL(updated.calculated.ofx_summary.credit_2027_annual)}/ano`);
+  } catch (err) {
+    if (onError) onError();
+    alert(err.message);
+    setStatus("Não foi possível alterar este item.");
+  }
+}
+
 function renderOfxGroups(state) {
   const list = el("ofxList");
   list.innerHTML = "";
@@ -154,7 +171,7 @@ function renderOfxGroups(state) {
     }
   }
 
-  const addSection = (title, note, items, canToggle, badgeResolver) => {
+  const addSection = (title, note, items, mode, badgeResolver) => {
     if (!items.length) return;
     const h = document.createElement("div");
     h.className = "ofx-group-title";
@@ -172,10 +189,13 @@ function renderOfxGroups(state) {
       const [badgeText, badgeCls] = badgeResolver(item);
       const card = document.createElement("div");
       card.className = `ofx-item ${item.active ? "" : "discarded"}`;
+      const showCheckbox = mode === "checkbox";
+      const showDecisionButtons = mode === "buttons";
+
       card.innerHTML = `
         <div class="ofx-item-top">
           <label class="ofx-item-label">
-            ${canToggle ? `<input type="checkbox" ${item.active ? "checked" : ""} data-ofx-id="${esc(item.id)}" />` : ""}
+            ${showCheckbox ? `<input type="checkbox" ${item.active ? "checked" : ""} data-ofx-id="${esc(item.id)}" />` : ""}
             <span>${esc(item.group_label)}</span>
           </label>
           <span class="ofx-amount">${fmtBRL(item.annual_amount)}</span>
@@ -184,53 +204,64 @@ function renderOfxGroups(state) {
           <span class="ofx-status ${badgeCls}">${esc(badgeText)}</span>
           ${esc(item.legal_reason)}
         </div>
+        ${
+          showDecisionButtons
+            ? `<div class="ofx-actions">
+                 <button type="button" class="btn-ofx-confirm" data-ofx-action="confirmar">Confirmar c/ NF</button>
+                 <button type="button" class="btn-ofx-discard" data-ofx-action="descartar">Descartar (R$ 0)</button>
+               </div>`
+            : ""
+        }
       `;
       const chk = card.querySelector("input[type='checkbox']");
       if (chk) {
         chk.addEventListener("change", async (e) => {
-          setStatus("Recalculando relatório...");
-          try {
-            const updated = await apiJson(`/api/dossiers/${currentState.id}/ofx/${item.id}`, {
-              method: "PATCH",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ active: e.target.checked }),
-            });
-            renderStateToControls(updated);
-            setStatus(`Relatório atualizado — Crédito 2027: ${fmtBRL(updated.calculated.ofx_summary.credit_2027_annual)}/ano`);
-          } catch (err) {
-            e.target.checked = !e.target.checked;
-            alert(err.message);
-            setStatus("Não foi possível alterar este item.");
-          }
+          const checked = e.target.checked;
+          const payload = checked ? { decision: "confirmar" } : { active: false };
+          await sendOfxDecision(item.id, payload, () => {
+            e.target.checked = !checked;
+          });
         });
+      }
+      if (showDecisionButtons) {
+        const btnConfirm = card.querySelector("[data-ofx-action='confirmar']");
+        const btnDiscard = card.querySelector("[data-ofx-action='descartar']");
+        if (btnConfirm) {
+          btnConfirm.addEventListener("click", () => sendOfxDecision(item.id, { decision: "confirmar" }));
+        }
+        if (btnDiscard) {
+          btnDiscard.addEventListener("click", () => sendOfxDecision(item.id, { decision: "descartar" }));
+        }
       }
       list.appendChild(card);
     }
   };
 
-  addSection("Incluídas no cálculo", "", included, true, (item) =>
-    item.status === "descartado" ? ["Incluída manualmente", "manual"] : ["Gera crédito", "included"]
+  addSection("Incluídas no cálculo", "", included, "checkbox", (item) =>
+    item.decision_source === "contador" || item.status !== "elegivel"
+      ? ["Confirmada pelo contador", "manual"]
+      : ["Elegível (regra geral)", "included"]
   );
   addSection(
-    "Aguardando confirmação",
-    "Marque se a empresa tiver Nota Fiscal deste gasto:",
+    "Aguardando confirmação (R$ 0 no cálculo)",
+    "Ainda não entram no total nem no PDF. Escolha confirmar ou descartar:",
     waiting,
-    true,
-    () => ["Confirmar", "review"]
+    "buttons",
+    () => ["Pendente · R$ 0 no cálculo", "review"]
   );
   addSection(
-    "Descartadas por padrão",
-    "Desmarcadas por regra geral — marque apenas em caso de exceção:",
+    "Fora do cálculo (R$ 0)",
+    "Não geram crédito no relatório (regra geral ou descartadas por você):",
     discardedOrUnchecked,
-    true,
-    (item) => (item.status === "elegivel" ? ["Desmarcada", "discarded"] : ["Descartada", "discarded"])
+    "checkbox",
+    (item) => (item.status === "elegivel" ? ["Fora do cálculo (R$ 0)", "discarded"] : ["Descartada (R$ 0)", "discarded"])
   );
   addSection(
     "Já estão em Nota Fiscal",
     "Bloqueadas para não somar duas vezes:",
     matchedXml,
-    false,
-    () => ["Já na Nota Fiscal", "matched"]
+    "none",
+    () => ["Já na Nota Fiscal · R$ 0 extra", "matched"]
   );
 }
 
@@ -241,6 +272,19 @@ function renderStateToControls(state) {
 
   el("ofxTotalDisplay").textContent = `${fmtBRL(state.calculated.ofx_summary.eligible_total_annual)}/ano`;
   el("ofxCredit27Display").textContent = `${fmtBRL(state.calculated.ofx_summary.credit_2027_annual)}/ano`;
+  const pendingBanner = el("pendingAlertBanner");
+  if (pendingBanner) {
+    const pendN = state.calculated.ofx_summary.pending_item_count || 0;
+    if (pendN > 0) {
+      const pendTot = fmtBRL(state.calculated.ofx_summary.pending_total_annual);
+      const pendC27 = fmtBRL(state.calculated.ofx_summary.pending_credit_2027_annual);
+      pendingBanner.classList.remove("hidden");
+      pendingBanner.innerHTML = `<strong>${pendN} itens pendentes (${pendTot}/ano) contam R$ 0 no relatório hoje.</strong> Confirmar com NF pode somar até <strong>+${pendC27}/ano</strong> em 2027.`;
+    } else {
+      pendingBanner.classList.add("hidden");
+      pendingBanner.innerHTML = "";
+    }
+  }
   renderOfxGroups(state);
 
   // Branding

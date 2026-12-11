@@ -209,6 +209,28 @@ def test_ativar_descartado_via_api_e_bloquear_conciliado_xml(client: TestClient)
     assert r_block.status_code == 400
 
 
+def test_ofx_decisoes_confirmar_descartar_e_editorial_customizado(client: TestClient):
+    run = client.post("/api/dossiers/from-public-samples").json()
+    state = run["state"]
+    did = state["id"]
+    rev_items = [it for it in state["inputs"]["ofx_items"] if it["status"] == "revisao" and not it["active"]]
+    assert len(rev_items) >= 2
+
+    # Enquanto não editado manualmente, confirmar item OFX recalcula e atualiza texto padrão
+    r1 = client.patch(f"/api/dossiers/{did}/ofx/{rev_items[0]['id']}", json={"decision": "confirmar"})
+    assert r1.status_code == 200
+    assert r1.json()["editorial_customized"] is False
+
+    # Ao editar texto manualmente, editorial_customized passa para True e decisões OFX preservam o texto
+    r_ed = client.patch(f"/api/dossiers/{did}/editorial", json={"verdict_title": "Título Customizado pelo Escritório"})
+    assert r_ed.status_code == 200
+    assert r_ed.json()["editorial_customized"] is True
+
+    r2 = client.patch(f"/api/dossiers/{did}/ofx/{rev_items[1]['id']}", json={"decision": "descartar"})
+    assert r2.status_code == 200
+    assert r2.json()["editorial"]["verdict_title"] == "Título Customizado pelo Escritório"
+
+
 def test_ui_sem_iframe_e_sem_jargao():
     web_dir = Path(__file__).resolve().parent.parent / "web"
     html_src = (web_dir / "index.html").read_text(encoding="utf-8")
@@ -218,4 +240,7 @@ def test_ui_sem_iframe_e_sem_jargao():
     assert "motor determinístico" not in combined
     assert "motor python" not in combined
     assert "previewshadowhost" in combined
+    assert "pendingalertbanner" in combined
+    assert "confirmar c/ nf" in combined
+    assert "descartar (r$ 0)" in combined
 

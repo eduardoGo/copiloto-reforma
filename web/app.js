@@ -292,6 +292,24 @@ function bindEvents() {
   el("btnOpenUpload").addEventListener("click", () => el("uploadModal").classList.remove("hidden"));
   el("btnCloseUpload").addEventListener("click", () => el("uploadModal").classList.add("hidden"));
   el("btnCancelUpload").addEventListener("click", () => el("uploadModal").classList.add("hidden"));
+  el("btnRunPublicSamples").addEventListener("click", async () => {
+    setStatus("Baixando e processando os 11 arquivos públicos (NF-e, CT-e, OFX)...");
+    try {
+      const lgpd = el("toggleLgpd").checked ? "true" : "false";
+      const res = await apiJson(`/api/dossiers/from-public-samples?anonymization_active=${lgpd}`, {
+        method: "POST",
+      });
+      el("uploadModal").classList.add("hidden");
+      renderStateToControls(res.state);
+      const skipNote = res.skipped_files.length ? ` · ${res.skipped_files.length} evento ignorado` : "";
+      setStatus(
+        `Amostras públicas carregadas: ${res.processed_xmls.length} XMLs + ${res.processed_ofx.length} OFXs${skipNote}`
+      );
+    } catch (err) {
+      alert(err.message);
+      setStatus("Falha ao processar amostras públicas.");
+    }
+  });
   el("uploadForm").addEventListener("submit", async (e) => {
     e.preventDefault();
     const formData = new FormData();

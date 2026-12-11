@@ -362,7 +362,7 @@ def render_dossier_html(state: DossieState) -> str:
                 '<tr><td colspan="5" style="text-align:center;color:#64748B;">Nenhum grupo de despesa OFX ativo na simulação atual.</td></tr>'
             )
         else:
-            for g in active_groups[:6]:
+            for g in active_groups[:5]:
                 ofx_rows_html.append(
                     f"<tr>"
                     f"<td>{_e(g.group_label)}</td>"
@@ -370,6 +370,20 @@ def render_dossier_html(state: DossieState) -> str:
                     f'<td class="num">{fmt_brl(g.annual_amount)}</td>'
                     f'<td class="num">{fmt_brl(g.credit_2027)}</td>'
                     f'<td class="num">{fmt_brl(g.credit_2033)}</td>'
+                    f"</tr>"
+                )
+            if len(active_groups) > 5:
+                rest = active_groups[5:]
+                rest_amt = sum(g.annual_amount for g in rest)
+                rest_c27 = sum(g.credit_2027 for g in rest)
+                rest_c33 = sum(g.credit_2033 for g in rest)
+                ofx_rows_html.append(
+                    f"<tr>"
+                    f"<td>Outros grupos operacionais ({len(rest)} itens)</td>"
+                    f'<td><code class="tag">DIVERSOS OFX</code></td>'
+                    f'<td class="num">{fmt_brl(rest_amt)}</td>'
+                    f'<td class="num">{fmt_brl(rest_c27)}</td>'
+                    f'<td class="num">{fmt_brl(rest_c33)}</td>'
                     f"</tr>"
                 )
         total_label = (
@@ -472,8 +486,12 @@ def render_dossier_html(state: DossieState) -> str:
     if ed.blocks.show_suppliers_and_split:
         sup = calc.suppliers_summary
         sp = calc.split_payment
-        cmv_m = f"R$ {inp.cmv_total / 1_000_000:.2f}M".replace(".", ",")
-        sup_amt_k = f"R$ {int(round(sup.simples_annual_purchases / 1000))} mil/ano"
+        cmv_m = f"R$ {inp.cmv_total / 1_000_000:.2f}M".replace(".", ",") if inp.cmv_total >= 1_000_000 else fmt_brl(inp.cmv_total)
+        sup_amt_k = (
+            f"R$ {int(round(sup.simples_annual_purchases / 1000))} mil/ano"
+            if sup.simples_annual_purchases >= 10_000
+            else f"{fmt_brl(sup.simples_annual_purchases)}/ano"
+        )
         page2_sections.append(
             f"""
             <div class="section-title" style="margin-top: 8px;">{sec_num}. Raio-X de Compras (Fornecedores) e Alerta de Fluxo de Caixa</div>

@@ -91,10 +91,91 @@ def _mask_cnpj(cnpj: str) -> str:
     return f"{d[:2]}.***.***/{d[8:12]}-{d[12:]}"
 
 
+class NonFiscalXmlError(ValueError):
+    """XML válido de evento/protocolo (CC-e, cancelamento, MDF-e) sem itens fiscais de receita ou compra."""
+
+
 def parse_nfe_xml(xml_bytes: bytes, company_cnpj: str = "", filename: str = "") -> ParsedNfeDoc:
     """Extrai dados fiscais de XML NF-e, CT-e ou NFS-e (padrão ABRASF)."""
     root = ET.fromstring(xml_bytes)
     root_name = _strip_ns(root.tag)
+
+    # Eventos fiscais (Carta de Correção CC-e, Manifestação, Cancelamento, MDF-e)
+    if (
+        "Evento" in root_name
+        or "Mdfe" in root_name
+        or "MDFe" in root_name
+        or _find_all(root, "infEvento")
+        or _find_all(root, "infMDFe")
+    ):
+        raise NonFiscalXmlError(f"XML de evento/manifesto sem apuração direta ({filename})")
+
+    # Suporte real a CT-e (<infCte> precisa vir ANTES de <infNFe>, pois CT-e referencia notas transportadas!)
+    cte_list = _find_all(root, "infCte")
+    if cte_list:
+        inf_cte = cte_list[0]
+        xml_key = inf_cte.attrib.get("Id", "").replace("CTe", "") or filename or "CTE-SEM-CHAVE"
+        ide = _find_child(inf_cte, "ide")
+        dh_emi = (_text(ide, "dhEmi") or _text(ide, "dEmi") or "2026-06-15")[:10]
+        cfop = _text(ide, "CFOP", "5353")
+        nat_op = _text(ide, "natOp", "Prestação de Serviço de Transporte")
+
+        emit = _find_child(inf_cte, "emit")
+        emit_cnpj = _text(emit, "CNPJ") or _text(emit, "CPF")
+        emit_name = _text(emit, "xNome", "Transportadora Emitente")
+        emit_crt = _text(emit, "CRT", "3")
+
+        dest = _find_child(inf_cte, "dest")
+        rem = _find_child(inf_cte, "rem")
+        dest_cnpj = _text(dest, "CNPJ") or _text(rem, "CNPJ") or _text(dest, "CPF")
+        dest_name = _text(dest, "xNome") or _text(rem, "xNome", "Tomador")
+
+        comp_digits = _digits(company_cnpj)
+        direction = "entrada"
+        if comp_digits and _digits(emit_cnpj) == comp_digits:
+            direction = "saida"
+        elif comp_digits and (_digits(_text(dest, "CNPJ")) == comp_digits or _digits(_text(rem, "CNPJ")) == comp_digits):
+            direction = "entrada"
+
+        v_prest = _find_child(inf_cte, "vPrest")
+        v_tot = _float(v_prest, "vTPrest") or _float(v_prest, "vRec")
+
+        imp = _find_child(inf_cte, "imp")
+        icms_block = _find_child(imp, "ICMS")
+        cst_val = "00"
+        v_icms_val = 0.0
+        if icms_block is not None and len(list(icms_block)) > 0:
+            inner_icms = list(icms_block)[0]
+            cst_val = _text(inner_icms, "CST") or _text(inner_icms, "CSOSN") or "00"
+            v_icms_val = _float(inner_icms, "vICMS")
+
+        return ParsedNfeDoc(
+            xml_key=xml_key,
+            doc_type="CTE",
+            direction=direction,
+            issue_date=dh_emi,
+            issuer_cnpj=emit_cnpj,
+            issuer_name=emit_name,
+            issuer_crt=emit_crt,
+            dest_cnpj=dest_cnpj,
+            dest_name=dest_name,
+            total_value=round(v_tot, 2),
+            icms_total=round(v_icms_val, 2),
+            icms_st_total=0.0,
+            items=[
+                ParsedNfeItem(
+                    prod_code="CTE-FRETE",
+                    description=nat_op,
+                    ncm="00000000",
+                    cfop=cfop,
+                    cst=cst_val,
+                    value=round(v_tot, 2),
+                    icms_value=round(v_icms_val, 2),
+                    icms_st_value=0.0,
+                    is_icms_st=False,
+                )
+            ],
+        )
 
     # Suporte básico para NFS-e (CompNfse / InfNfse)
     if "Nfse" in root_name or _find_all(root, "InfNfse"):
@@ -150,7 +231,7 @@ def parse_nfe_xml(xml_bytes: bytes, company_cnpj: str = "", filename: str = "") 
     # NF-e / nfeProc padrão SEFAZ
     inf_list = _find_all(root, "infNFe")
     if not inf_list:
-        raise ValueError(f"XML não reconhecido como NF-e ou NFS-e ({filename})")
+        raise NonFiscalXmlError(f"XML não reconhecido como NF-e, CT-e ou NFS-e ({filename})")
     inf = inf_list[0]
     xml_key = inf.attrib.get("Id", "").replace("NFe", "") or filename or "SEM-CHAVE"
 

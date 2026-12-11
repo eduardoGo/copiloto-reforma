@@ -27,10 +27,12 @@ from app.models.dossie_state import (
     now_iso,
 )
 from app.parsers.ofx_parser import BankTransaction, parse_bank_csv, parse_ofx
-from app.parsers.xml_nfe import ParsedNfeDoc, parse_nfe_xml, summarize_parsed_nfe_docs
+from app.parsers.xml_nfe import NonFiscalXmlError, ParsedNfeDoc, parse_nfe_xml, summarize_parsed_nfe_docs
 from app.storage import Storage
 
-WEB_DIR = Path(__file__).resolve().parent.parent / "web"
+BASE_DIR = Path(__file__).resolve().parent.parent
+WEB_DIR = BASE_DIR / "web"
+PUBLIC_SAMPLES_DIR = BASE_DIR / "public_samples"
 
 app = FastAPI(title="Copiloto Contábil Reforma Tributária", version="0.1.0")
 if WEB_DIR.exists():
@@ -77,11 +79,118 @@ class UploadMetadataPayload(BaseModel):
     anonymization_active: bool = True
 
 
+class PublicSamplesRunResponse(BaseModel):
+    state: DossieState
+    processed_xmls: list[str]
+    processed_ofx: list[str]
+    skipped_files: list[str]
+
+
 def _require_dossier(dossier_id: str) -> DossieState:
     st = _get_storage().get_dossier(dossier_id)
     if st is None:
         raise HTTPException(status_code=404, detail=f"Dossiê '{dossier_id}' não encontrado.")
     return st
+
+
+def _process_uploaded_batch(
+    meta: UploadMetadataPayload,
+    raw_files: list[tuple[str, bytes]],
+) -> tuple[DossieState, list[str], list[str], list[str]]:
+    xml_docs: list[ParsedNfeDoc] = []
+    transactions: list[BankTransaction] = []
+    processed_xmls: list[str] = []
+    processed_ofx: list[str] = []
+    skipped_files: list[str] = []
+
+    for fname_orig, raw in raw_files:
+        fname = (fname_orig or "").lower()
+        if fname.endswith(".xml"):
+            try:
+                xml_docs.append(parse_nfe_xml(raw, company_cnpj=meta.cnpj, filename=fname_orig))
+                processed_xmls.append(fname_orig)
+            except NonFiscalXmlError:
+                skipped_files.append(f"{fname_orig} (evento/protocolo)")
+            except Exception as exc:
+                raise HTTPException(status_code=422, detail=f"Erro ao ler XML '{fname_orig}': {exc}") from exc
+        elif fname.endswith(".ofx"):
+            transactions.extend(parse_ofx(raw, filename=fname_orig))
+            processed_ofx.append(fname_orig)
+        elif fname.endswith(".csv"):
+            transactions.extend(parse_bank_csv(raw))
+            processed_ofx.append(fname_orig)
+
+    xml_summary = summarize_parsed_nfe_docs(xml_docs)
+    factor = meta.annualize_ofx_factor
+
+    annual_rev = meta.annual_revenue or max(xml_summary["sales_total"] * factor, 1_200_000.0)
+    if meta.sector == "comercio":
+        cmv_total = meta.cmv_total if meta.cmv_total is not None else round(xml_summary["purchases_total"] * factor, 2)
+        purchases_nf = meta.purchases_with_nf if meta.purchases_with_nf is not None else 0.0
+    else:
+        cmv_total = meta.cmv_total if meta.cmv_total is not None else 0.0
+        purchases_nf = (
+            meta.purchases_with_nf
+            if meta.purchases_with_nf is not None
+            else round(xml_summary["purchases_total"] * factor, 2)
+        )
+
+    audit_items = reconcile_ofx_with_xmls(transactions, xml_docs, annualize_factor=factor)
+
+    suppliers_models = [
+        SimplesSupplierItem(
+            cnpj_masked=s["cnpj_masked"],
+            supplier_name=s["supplier_name"],
+            annual_purchases=round(s["annual_purchases"] * factor, 2),
+            xml_count=s["xml_count"],
+            credit_rate_2027=0.022,
+            credit_gap_2027=round(s["annual_purchases"] * factor * (0.105 - 0.022), 2),
+        )
+        for s in xml_summary["simples_suppliers"]
+    ]
+
+    skip_suffix = f" ({len(skipped_files)} ev. ignorado)" if skipped_files else ""
+    base_label = f"{len(xml_docs)} docs + {len(transactions)} lanç. OFX{skip_suffix}"[:48]
+
+    inputs = DossieInputs(
+        client_name=meta.client_name,
+        cnpj=meta.cnpj,
+        sector=meta.sector,  # type: ignore[arg-type]
+        uf=meta.uf,
+        b2b_share_pct=meta.b2b_share_pct,
+        current_regime=meta.current_regime,  # type: ignore[arg-type]
+        decision_window=meta.decision_window,
+        data_base_label=base_label,
+        annual_revenue=annual_rev,
+        annual_payroll=meta.annual_payroll,
+        cmv_total=cmv_total,
+        cmv_simples_share=xml_summary["cmv_simples_share"],
+        purchases_with_nf=purchases_nf,
+        icms_net_annual=meta.icms_net_annual,
+        iss_rate=meta.iss_rate,
+        lair_annual=meta.lair_annual,
+        simples_supplier_count=len(suppliers_models),
+        icms_st_sales_share=xml_summary["icms_st_sales_share"],
+        ofx_items=audit_items,
+        icms_st_exceptions=xml_summary["icms_st_exceptions"],
+        simples_suppliers=suppliers_models,
+        anonymization_active=meta.anonymization_active,
+    )
+
+    calculated = calculate_dossier(inputs)
+    editorial = generate_default_editorial(inputs, calculated)
+    storage = _get_storage()
+    branding = storage.get_default_branding() or OfficeBranding()
+
+    state = DossieState(
+        case_template="simples_b2b" if calculated.layout_variant == "simples_b2b" else "presumido_real",
+        branding=branding,
+        inputs=inputs,
+        calculated=calculated,
+        editorial=editorial,
+    )
+    saved = storage.save_dossier(state)
+    return saved, processed_xmls, processed_ofx, skipped_files
 
 
 @app.get("/", include_in_schema=False)
@@ -95,6 +204,73 @@ def serve_index() -> FileResponse:
 @app.get("/api/health")
 def health_check() -> dict[str, str]:
     return {"status": "ok", "ai_mode": get_ai_mode(), "version": "0.1.0"}
+
+
+@app.get("/api/public-samples")
+def list_public_samples() -> list[dict[str, Any]]:
+    if not PUBLIC_SAMPLES_DIR.exists():
+        return []
+    out: list[dict[str, Any]] = []
+    for cat in ("xml", "ofx"):
+        sub = PUBLIC_SAMPLES_DIR / cat
+        if sub.exists():
+            for p in sorted(sub.iterdir()):
+                if p.is_file():
+                    out.append({"name": p.name, "category": cat, "size_bytes": p.stat().st_size})
+    return out
+
+
+@app.get("/api/public-samples/download.zip")
+def download_public_samples_zip() -> FileResponse:
+    zip_path = PUBLIC_SAMPLES_DIR / "pacote_arquivos_publicos_br.zip"
+    if not zip_path.exists():
+        raise HTTPException(status_code=404, detail="Pacote ZIP de amostras públicas não encontrado.")
+    return FileResponse(
+        str(zip_path),
+        media_type="application/zip",
+        filename="pacote_arquivos_publicos_br.zip",
+    )
+
+
+@app.post("/api/dossiers/from-public-samples", response_model=PublicSamplesRunResponse)
+def run_from_public_samples(anonymization_active: bool = True) -> PublicSamplesRunResponse:
+    if not PUBLIC_SAMPLES_DIR.exists():
+        raise HTTPException(status_code=404, detail="Diretório public_samples não encontrado.")
+
+    raw_files: list[tuple[str, bytes]] = []
+    for cat in ("xml", "ofx"):
+        sub = PUBLIC_SAMPLES_DIR / cat
+        if sub.exists():
+            for p in sorted(sub.iterdir()):
+                if p.is_file():
+                    raw_files.append((p.name, p.read_bytes()))
+
+    if not raw_files:
+        raise HTTPException(status_code=404, detail="Nenhuma amostra pública encontrada.")
+
+    meta = UploadMetadataPayload(
+        client_name="Amostra Pública S/A (SEFAZ + OFX)",
+        cnpj="99.999.999/0001-91",
+        sector="comercio",
+        uf="SP",
+        b2b_share_pct=90.0,
+        current_regime="lucro_presumido",
+        decision_window="Janeiro/2027",
+        annual_revenue=6_400_000.0,
+        annual_payroll=780_000.0,
+        icms_net_annual=396_800.0,
+        iss_rate=0.0,
+        lair_annual=384_000.0,
+        annualize_ofx_factor=12.0,
+        anonymization_active=anonymization_active,
+    )
+    saved, proc_xmls, proc_ofx, skipped = _process_uploaded_batch(meta, raw_files)
+    return PublicSamplesRunResponse(
+        state=saved,
+        processed_xmls=proc_xmls,
+        processed_ofx=proc_ofx,
+        skipped_files=skipped,
+    )
 
 
 @app.post("/api/dossiers/demo/{case_id}", response_model=DossieState)
@@ -130,89 +306,12 @@ async def upload_and_generate_dossier(
     except Exception as exc:
         raise HTTPException(status_code=422, detail=f"Metadados inválidos: {exc}") from exc
 
-    xml_docs: list[ParsedNfeDoc] = []
-    transactions: list[BankTransaction] = []
-
+    raw_files: list[tuple[str, bytes]] = []
     for f in files:
-        raw = await f.read()
-        fname = (f.filename or "").lower()
-        if fname.endswith(".xml"):
-            try:
-                xml_docs.append(parse_nfe_xml(raw, company_cnpj=meta.cnpj, filename=f.filename or ""))
-            except Exception as exc:
-                raise HTTPException(status_code=422, detail=f"Erro ao ler XML '{f.filename}': {exc}") from exc
-        elif fname.endswith(".ofx"):
-            transactions.extend(parse_ofx(raw, filename=f.filename or "extrato.ofx"))
-        elif fname.endswith(".csv"):
-            transactions.extend(parse_bank_csv(raw))
+        raw_files.append((f.filename or "", await f.read()))
 
-    xml_summary = summarize_parsed_nfe_docs(xml_docs)
-    factor = meta.annualize_ofx_factor
-
-    annual_rev = meta.annual_revenue or max(xml_summary["sales_total"] * factor, 1_200_000.0)
-    if meta.sector == "comercio":
-        cmv_total = meta.cmv_total if meta.cmv_total is not None else round(xml_summary["purchases_total"] * factor, 2)
-        purchases_nf = meta.purchases_with_nf if meta.purchases_with_nf is not None else 0.0
-    else:
-        cmv_total = meta.cmv_total if meta.cmv_total is not None else 0.0
-        purchases_nf = (
-            meta.purchases_with_nf
-            if meta.purchases_with_nf is not None
-            else round(xml_summary["purchases_total"] * factor, 2)
-        )
-
-    audit_items = reconcile_ofx_with_xmls(transactions, xml_docs, annualize_factor=factor)
-
-    suppliers_models = [
-        SimplesSupplierItem(
-            cnpj_masked=s["cnpj_masked"],
-            supplier_name=s["supplier_name"],
-            annual_purchases=round(s["annual_purchases"] * factor, 2),
-            xml_count=s["xml_count"],
-            credit_rate_2027=0.022,
-            credit_gap_2027=round(s["annual_purchases"] * factor * (0.105 - 0.022), 2),
-        )
-        for s in xml_summary["simples_suppliers"]
-    ]
-
-    inputs = DossieInputs(
-        client_name=meta.client_name,
-        cnpj=meta.cnpj,
-        sector=meta.sector,  # type: ignore[arg-type]
-        uf=meta.uf,
-        b2b_share_pct=meta.b2b_share_pct,
-        current_regime=meta.current_regime,  # type: ignore[arg-type]
-        decision_window=meta.decision_window,
-        data_base_label=f"{len(xml_docs)} XMLs + {len(transactions)} lançamentos OFX",
-        annual_revenue=annual_rev,
-        annual_payroll=meta.annual_payroll,
-        cmv_total=cmv_total,
-        cmv_simples_share=xml_summary["cmv_simples_share"],
-        purchases_with_nf=purchases_nf,
-        icms_net_annual=meta.icms_net_annual,
-        iss_rate=meta.iss_rate,
-        lair_annual=meta.lair_annual,
-        simples_supplier_count=len(suppliers_models),
-        icms_st_sales_share=xml_summary["icms_st_sales_share"],
-        ofx_items=audit_items,
-        icms_st_exceptions=xml_summary["icms_st_exceptions"],
-        simples_suppliers=suppliers_models,
-        anonymization_active=meta.anonymization_active,
-    )
-
-    calculated = calculate_dossier(inputs)
-    editorial = generate_default_editorial(inputs, calculated)
-    storage = _get_storage()
-    branding = storage.get_default_branding() or OfficeBranding()
-
-    state = DossieState(
-        case_template="simples_b2b" if calculated.layout_variant == "simples_b2b" else "presumido_real",
-        branding=branding,
-        inputs=inputs,
-        calculated=calculated,
-        editorial=editorial,
-    )
-    return storage.save_dossier(state)
+    saved, _, _, _ = _process_uploaded_batch(meta, raw_files)
+    return saved
 
 
 @app.patch("/api/dossiers/{dossier_id}/branding", response_model=DossieState)
@@ -285,6 +384,13 @@ def chat_with_dossier(dossier_id: str, payload: ChatRequestPayload) -> dict[str,
     }
 
 
+def _ascii_slug(value: str) -> str:
+    import unicodedata
+    norm = unicodedata.normalize("NFKD", value).encode("ascii", "ignore").decode("ascii")
+    cleaned = "".join(ch if ch.isalnum() else "_" for ch in norm).strip("_")
+    return (cleaned or "Dossie")[:40]
+
+
 @app.get("/api/dossiers/{dossier_id}/preview.html", response_class=HTMLResponse)
 def preview_html(dossier_id: str) -> HTMLResponse:
     state = _require_dossier(dossier_id)
@@ -295,7 +401,7 @@ def preview_html(dossier_id: str) -> HTMLResponse:
 async def export_pdf(dossier_id: str) -> Response:
     state = _require_dossier(dossier_id)
     res = await export_dossier_pdf_async(state)
-    safe_name = "".join(ch if ch.isalnum() else "_" for ch in state.inputs.client_name)[:40]
+    safe_name = _ascii_slug(state.inputs.client_name)
     return Response(
         content=res.pdf_bytes,
         media_type="application/pdf",
@@ -307,7 +413,7 @@ async def export_pdf(dossier_id: str) -> Response:
 def export_xlsx(dossier_id: str) -> Response:
     state = _require_dossier(dossier_id)
     xlsx_bytes = export_dossier_excel(state)
-    safe_name = "".join(ch if ch.isalnum() else "_" for ch in state.inputs.client_name)[:40]
+    safe_name = _ascii_slug(state.inputs.client_name)
     return Response(
         content=xlsx_bytes,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

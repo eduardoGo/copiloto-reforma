@@ -34,9 +34,19 @@ def _normalize_ofx_date(raw_dt: str) -> str:
     return "2026-06-15"
 
 
+def _decode_ofx_bytes(raw_bytes: bytes) -> str:
+    head = raw_bytes[:512].decode("ascii", errors="ignore").upper()
+    if "CHARSET:1252" in head or "ISO-8859-1" in head:
+        return raw_bytes.decode("cp1252", errors="replace")
+    try:
+        return raw_bytes.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw_bytes.decode("cp1252", errors="replace")
+
+
 def parse_ofx(raw_bytes: bytes, filename: str = "extrato.ofx") -> list[BankTransaction]:
     """Faz parsing de OFX 1.x (SGML sem tags de fechamento) ou OFX 2.x (XML)."""
-    text = raw_bytes.decode("utf-8", errors="ignore")
+    text = _decode_ofx_bytes(raw_bytes)
     if not text.strip():
         return []
 

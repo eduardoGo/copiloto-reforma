@@ -32,18 +32,18 @@ DISCARD_RULES: list[tuple[tuple[str, ...], str, str, str, str]] = [
         "Tributos diretos e tarifas bancárias não originam crédito de IVA dual.",
     ),
     (
-        ("restaurante", "ifood", "lanchonete", "pessoal", "churrasc", "supermerc", "bar "),
+        ("restaurante", "ifood", "lanchonete", "lanche", "lanches", "pessoal", "churrasc", "supermerc", "bar "),
         "USO PESSOAL",
         "uso_pessoal",
         "Gastos pessoais/restaurantes",
         "Despesa de uso e consumo pessoal vedada ao creditamento pelo art. 57 da LC 214/2025.",
     ),
     (
-        ("mesma titularidade", "transf conta propria", "aplicacao", "resgate"),
-        "TRANSF PROPRIA",
+        ("mesma titularidade", "transf conta propria", "aplicacao", "resgate", "saque", "rend pago", "aplic aut"),
+        "TRANSF / SAQUE",
         "transferencia",
-        "Transferência entre contas próprias",
-        "Movimentação financeira interna sem circulação de bem ou serviço.",
+        "Saques, aplicações e transferências próprias",
+        "Saque em espécie ou movimentação financeira interna sem documento de despesa creditável.",
     ),
 ]
 
@@ -84,10 +84,10 @@ ELIGIBLE_RULES: list[tuple[tuple[str, ...], str, str, str, str]] = [
         "Manutenção e peças de ativo operacional geram crédito pleno com NF-e.",
     ),
     (
-        ("equip", "dell", "lenovo", "informatica", "ti ", "notebook", "servidor"),
-        "COMPRA EQUIP / LOG",
+        ("equip", "dell", "lenovo", "informatica", "ti ", "notebook", "servidor", "papel", "papelaria", "suprimento", "suprimentos"),
+        "COMPRA EQUIP / SUPRIM",
         "equipamentos_ti",
-        "Equipamentos de TI e Insumos",
+        "Equipamentos de TI, Suprimentos e Papelaria",
         "Aquisição de equipamentos e insumos operacionais elegível a crédito na entrada com NF-e.",
     ),
     (

@@ -570,7 +570,7 @@ def render_dossier_html(state: DossieState) -> str:
   <meta charset="UTF-8" />
   <title>Dossiê Tributário — {_e(inp.client_name)}</title>
   <style>
-    :root {{
+    :root, :host {{
       --primary: {primary};
       --accent: {accent};
       --gain: {gain_color};
@@ -597,7 +597,17 @@ def render_dossier_html(state: DossieState) -> str:
       font-size: 11px;
       line-height: 1.42;
     }}
-    .pages-container {{ display: flex; flex-direction: column; align-items: center; gap: 18px; padding: 14px; }}
+    .pages-container {{
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 18px;
+      padding: 14px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      color: var(--text);
+      font-size: 11px;
+      line-height: 1.42;
+    }}
     .page {{
       width: 210mm;
       height: 297mm;

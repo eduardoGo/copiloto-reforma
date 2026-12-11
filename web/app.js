@@ -1,6 +1,17 @@
 let currentState = null;
+let previewShadowRoot = null;
+let currentZoomMode = "fit";
 
 const el = (id) => document.getElementById(id);
+
+const TOOL_LABELS = {
+  consultar_auditoria_ofx: "Extrato conferido",
+  consultar_excecoes_st: "ICMS-ST verificado",
+  simular_e_se: "Simulação",
+  alterar_item_ofx_e_recalcular: "Relatório recalculado",
+  atualizar_editorial: "Texto atualizado",
+  gerar_resumo_whatsapp: "Mensagem pronta",
+};
 
 function fmtBRL(value) {
   const rounded = Math.round(Number(value || 0));
@@ -9,6 +20,12 @@ function fmtBRL(value) {
 
 function setStatus(text) {
   el("statusBar").textContent = text;
+}
+
+function esc(value) {
+  const div = document.createElement("div");
+  div.textContent = String(value ?? "");
+  return div.innerHTML;
 }
 
 async function apiJson(url, options = {}) {
@@ -24,82 +41,207 @@ async function apiJson(url, options = {}) {
   return resp.json();
 }
 
-function esc(value) {
-  const div = document.createElement("div");
-  div.textContent = String(value ?? "");
-  return div.innerHTML;
+async function downloadBlob(url, fallbackFilename) {
+  try {
+    setStatus(`Preparando arquivo ${fallbackFilename}...`);
+    const resp = await fetch(url);
+    if (!resp.ok) throw new Error(`Falha ao gerar arquivo (${resp.status})`);
+    const blob = await resp.blob();
+    const disp = resp.headers.get("content-disposition") || "";
+    const match = disp.match(/filename="([^"]+)"/i);
+    const filename = match ? match[1] : fallbackFilename;
+    const objUrl = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = objUrl;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(objUrl), 2500);
+    setStatus(`Arquivo ${filename} baixado.`);
+  } catch (err) {
+    alert(err.message);
+    setStatus("Não foi possível baixar o arquivo.");
+  }
 }
 
-function fitPreviewFrame() {
+function applyPreviewScale() {
   const stage = el("previewStage");
-  const frame = el("previewFrame");
-  if (!stage || !frame) return;
-  const available = Math.max(420, stage.clientWidth - 20);
-  const scale = Math.min(1.0, available / 840);
-  frame.style.transform = `scale(${scale.toFixed(3)})`;
+  const wrap = el("previewScaleWrap");
+  const host = el("previewShadowHost");
+  if (!stage || !wrap || !host || !previewShadowRoot) return;
+  const pagesBox = previewShadowRoot.querySelector(".pages-container");
+  if (!pagesBox) return;
+
+  // Mede tamanho natural do relatório antes de aplicar escala
+  const rawWidth = Math.max(pagesBox.scrollWidth || 822, 822);
+  const rawHeight = pagesBox.scrollHeight || 2280;
+  const available = Math.max(360, stage.clientWidth - 28);
+  const scale = currentZoomMode === "100" ? 1.0 : Math.min(1.0, available / rawWidth);
+
+  host.style.width = `${rawWidth}px`;
+  host.style.transform = `scale(${scale.toFixed(4)})`;
+  wrap.style.width = `${Math.round(rawWidth * scale)}px`;
+  wrap.style.height = `${Math.round(rawHeight * scale)}px`;
 }
 
-function reloadPreview() {
+async function reloadPreview() {
   if (!currentState) return;
-  const frame = el("previewFrame");
-  frame.src = `/api/dossiers/${currentState.id}/preview.html?t=${Date.now()}`;
-  el("btnDownloadPdf").href = `/api/dossiers/${currentState.id}/export.pdf`;
-  el("btnDownloadXlsx").href = `/api/dossiers/${currentState.id}/export.xlsx`;
   el("previewMeta").textContent = `${currentState.inputs.client_name} · ${currentState.calculated.recommended_regime_label}`;
-  fitPreviewFrame();
+  try {
+    const resp = await fetch(`/api/dossiers/${currentState.id}/preview.html?t=${Date.now()}`);
+    if (!resp.ok) throw new Error(`Erro ao carregar visualização (${resp.status})`);
+    const htmlText = await resp.text();
+    const doc = new DOMParser().parseFromString(htmlText, "text/html");
+    const styleEl = doc.querySelector("style");
+    const pagesEl = doc.querySelector(".pages-container");
+    const host = el("previewShadowHost");
+    if (!previewShadowRoot) {
+      previewShadowRoot = host.attachShadow({ mode: "open" });
+    }
+    previewShadowRoot.innerHTML = "";
+    if (styleEl) previewShadowRoot.appendChild(styleEl.cloneNode(true));
+    if (pagesEl) previewShadowRoot.appendChild(pagesEl.cloneNode(true));
+    requestAnimationFrame(() => applyPreviewScale());
+  } catch (err) {
+    setStatus(`Erro na visualização: ${err.message}`);
+  }
 }
 
 function updateCharCounter(inputEl, counterId, maxLen) {
   el(counterId).textContent = `${inputEl.value.length}/${maxLen}`;
 }
 
+function syncClientSelect(state) {
+  const sel = el("clientSelect");
+  if (state.id === "demo_caso1_simples") {
+    sel.value = "demo:caso1";
+    return;
+  }
+  if (state.id === "demo_caso2_presumido") {
+    sel.value = "demo:caso2";
+    return;
+  }
+  const optVal = `id:${state.id}`;
+  let existing = Array.from(sel.options).find((o) => o.value === optVal);
+  if (!existing) {
+    existing = document.createElement("option");
+    existing.value = optVal;
+    existing.textContent = `${state.inputs.client_name}`;
+    sel.appendChild(existing);
+  }
+  sel.value = optVal;
+}
+
+function renderOfxGroups(state) {
+  const list = el("ofxList");
+  list.innerHTML = "";
+
+  const included = [];
+  const waiting = [];
+  const discardedOrUnchecked = [];
+  const matchedXml = [];
+
+  for (const item of state.inputs.ofx_items) {
+    if (item.status === "conciliado_xml") {
+      matchedXml.push(item);
+    } else if (item.active) {
+      included.push(item);
+    } else if (item.status === "revisao") {
+      waiting.push(item);
+    } else {
+      discardedOrUnchecked.push(item);
+    }
+  }
+
+  const addSection = (title, note, items, canToggle, badgeResolver) => {
+    if (!items.length) return;
+    const h = document.createElement("div");
+    h.className = "ofx-group-title";
+    h.textContent = `${title} (${items.length})`;
+    list.appendChild(h);
+
+    if (note) {
+      const p = document.createElement("div");
+      p.className = "ofx-group-note";
+      p.textContent = note;
+      list.appendChild(p);
+    }
+
+    for (const item of items) {
+      const [badgeText, badgeCls] = badgeResolver(item);
+      const card = document.createElement("div");
+      card.className = `ofx-item ${item.active ? "" : "discarded"}`;
+      card.innerHTML = `
+        <div class="ofx-item-top">
+          <label class="ofx-item-label">
+            ${canToggle ? `<input type="checkbox" ${item.active ? "checked" : ""} data-ofx-id="${esc(item.id)}" />` : ""}
+            <span>${esc(item.group_label)}</span>
+          </label>
+          <span class="ofx-amount">${fmtBRL(item.annual_amount)}</span>
+        </div>
+        <div class="ofx-meta">
+          <span class="ofx-status ${badgeCls}">${esc(badgeText)}</span>
+          ${esc(item.legal_reason)}
+        </div>
+      `;
+      const chk = card.querySelector("input[type='checkbox']");
+      if (chk) {
+        chk.addEventListener("change", async (e) => {
+          setStatus("Recalculando relatório...");
+          try {
+            const updated = await apiJson(`/api/dossiers/${currentState.id}/ofx/${item.id}`, {
+              method: "PATCH",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ active: e.target.checked }),
+            });
+            renderStateToControls(updated);
+            setStatus(`Relatório atualizado — Crédito 2027: ${fmtBRL(updated.calculated.ofx_summary.credit_2027_annual)}/ano`);
+          } catch (err) {
+            e.target.checked = !e.target.checked;
+            alert(err.message);
+            setStatus("Não foi possível alterar este item.");
+          }
+        });
+      }
+      list.appendChild(card);
+    }
+  };
+
+  addSection("Incluídas no cálculo", "", included, true, (item) =>
+    item.status === "descartado" ? ["Incluída manualmente", "manual"] : ["Gera crédito", "included"]
+  );
+  addSection(
+    "Aguardando confirmação",
+    "Marque se a empresa tiver Nota Fiscal deste gasto:",
+    waiting,
+    true,
+    () => ["Confirmar", "review"]
+  );
+  addSection(
+    "Descartadas por padrão",
+    "Desmarcadas por regra geral — marque apenas em caso de exceção:",
+    discardedOrUnchecked,
+    true,
+    (item) => (item.status === "elegivel" ? ["Desmarcada", "discarded"] : ["Descartada", "discarded"])
+  );
+  addSection(
+    "Já estão em Nota Fiscal",
+    "Bloqueadas para não somar duas vezes:",
+    matchedXml,
+    false,
+    () => ["Já na Nota Fiscal", "matched"]
+  );
+}
+
 function renderStateToControls(state) {
   currentState = state;
   el("toggleLgpd").checked = Boolean(state.inputs.anonymization_active);
+  syncClientSelect(state);
 
-  // Switch active case buttons
-  el("btnCaso1").classList.toggle("active", state.id === "demo_caso1_simples");
-  el("btnCaso2").classList.toggle("active", state.id === "demo_caso2_presumido");
-
-  // OFX Summary & List
   el("ofxTotalDisplay").textContent = `${fmtBRL(state.calculated.ofx_summary.eligible_total_annual)}/ano`;
   el("ofxCredit27Display").textContent = `${fmtBRL(state.calculated.ofx_summary.credit_2027_annual)}/ano`;
-
-  const list = el("ofxList");
-  list.innerHTML = "";
-  for (const item of state.inputs.ofx_items) {
-    const canToggle = item.status === "elegivel" || item.status === "revisao";
-    const card = document.createElement("div");
-    card.className = `ofx-item ${canToggle ? "" : "discarded"}`;
-    card.innerHTML = `
-      <div class="ofx-item-top">
-        <label class="ofx-item-label">
-          ${canToggle ? `<input type="checkbox" ${item.active ? "checked" : ""} data-ofx-id="${esc(item.id)}" />` : ""}
-          <span>${esc(item.group_label)}</span>
-        </label>
-        <span class="ofx-amount">${fmtBRL(item.annual_amount)}</span>
-      </div>
-      <div class="ofx-meta">
-        <span class="ofx-status ${esc(item.status)}">${esc(item.status)}</span>
-        ${esc(item.legal_reason)}
-      </div>
-    `;
-    const chk = card.querySelector("input[type='checkbox']");
-    if (chk) {
-      chk.addEventListener("change", async (e) => {
-        setStatus("Recalculando dossiê no motor determinístico...");
-        const updated = await apiJson(`/api/dossiers/${currentState.id}/ofx/${item.id}`, {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ active: e.target.checked }),
-        });
-        renderStateToControls(updated);
-        reloadPreview();
-        setStatus(`OFX atualizado — Crédito 2027: ${fmtBRL(updated.calculated.ofx_summary.credit_2027_annual)}/ano`);
-      });
-    }
-    list.appendChild(card);
-  }
+  renderOfxGroups(state);
 
   // Branding
   el("inputOfficeName").value = state.branding.office_name;
@@ -122,7 +264,6 @@ function renderStateToControls(state) {
   el("chkBlockSuppliers").checked = state.editorial.blocks.show_suppliers_and_split;
   el("chkBlockSt").checked = state.editorial.blocks.show_icms_st_guardrail;
 
-  // Chat history
   renderChatHistory(state.chat_history || []);
   reloadPreview();
 }
@@ -133,7 +274,7 @@ function renderChatHistory(history) {
   if (history.length === 0) {
     const welcome = document.createElement("div");
     welcome.className = "msg assistant";
-    welcome.innerHTML = `<div class="msg-badges"><span class="tool-pill">Motor determinístico</span></div>Pronto para auditar o dossiê. Clique em um atalho acima ou faça qualquer pergunta sobre o extrato OFX, ICMS-ST ou cenários "e se".`;
+    welcome.innerHTML = `<div class="msg-badges"><span class="tool-pill">Cálculo verificado</span></div>Oi! Posso explicar de onde veio cada número deste relatório, simular mudanças (como aluguel para pessoa física) ou criar o resumo de WhatsApp para você enviar ao cliente.`;
     feed.appendChild(welcome);
     return;
   }
@@ -141,8 +282,10 @@ function renderChatHistory(history) {
     const div = document.createElement("div");
     div.className = `msg ${msg.role}`;
     if (msg.role === "assistant") {
-      const tools = (msg.tools_used || []).map((t) => `<span class="tool-pill">${esc(t)}</span>`).join("");
-      div.innerHTML = `<div class="msg-badges"><span class="tool-pill">Motor determinístico</span>${tools}</div>`;
+      const tools = (msg.tools_used || [])
+        .map((t) => `<span class="tool-pill action">${esc(TOOL_LABELS[t] || t)}</span>`)
+        .join("");
+      div.innerHTML = `<div class="msg-badges"><span class="tool-pill">Cálculo verificado</span>${tools}</div>`;
       const txt = document.createElement("div");
       txt.innerHTML = esc(msg.content)
         .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
@@ -157,17 +300,24 @@ function renderChatHistory(history) {
 }
 
 async function loadDemo(caseId) {
-  setStatus(`Carregando ${caseId}...`);
+  setStatus("Carregando exemplo...");
   const state = await apiJson(`/api/dossiers/demo/${caseId}`, { method: "POST" });
   renderStateToControls(state);
-  setStatus(`Pronto · ${state.inputs.client_name} (${state.calculated.recommended_regime_label})`);
+  setStatus(`Pronto · ${state.inputs.client_name}`);
+}
+
+async function loadDossierById(id) {
+  setStatus("Carregando relatório...");
+  const state = await apiJson(`/api/dossiers/${id}`);
+  renderStateToControls(state);
+  setStatus(`Pronto · ${state.inputs.client_name}`);
 }
 
 async function sendChatMessage(message) {
   if (!currentState || !message.trim()) return;
   const input = el("chatInput");
   input.value = "";
-  setStatus("Consultando Copiloto e ferramentas do motor...");
+  setStatus("Consultando chat do relatório...");
   try {
     const data = await apiJson(`/api/dossiers/${currentState.id}/chat`, {
       method: "POST",
@@ -175,15 +325,14 @@ async function sendChatMessage(message) {
       body: JSON.stringify({ message }),
     });
     renderStateToControls(data.state);
-    setStatus(data.state_updated ? "Dossiê recalculado e preview atualizado via Copiloto." : "Resposta auditada pelo motor.");
+    setStatus(data.state_updated ? "Relatório recalculado e atualizado." : "Resposta pronta no chat.");
   } catch (err) {
     alert(err.message);
-    setStatus("Erro ao consultar Copiloto.");
+    setStatus("Erro ao enviar mensagem.");
   }
 }
 
 function bindEvents() {
-  // Tabs
   document.querySelectorAll(".tab-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
       document.querySelectorAll(".tab-btn, .tab-content").forEach((x) => x.classList.remove("active"));
@@ -192,11 +341,22 @@ function bindEvents() {
     });
   });
 
-  // Cases
-  el("btnCaso1").addEventListener("click", () => loadDemo("caso1"));
-  el("btnCaso2").addEventListener("click", () => loadDemo("caso2"));
+  el("clientSelect").addEventListener("change", (e) => {
+    const val = e.target.value;
+    if (val.startsWith("demo:")) {
+      loadDemo(val.split(":")[1]);
+    } else if (val.startsWith("id:")) {
+      loadDossierById(val.split(":")[1]);
+    }
+  });
 
-  // LGPD Toggle
+  el("btnDownloadPdf").addEventListener("click", () => {
+    if (currentState) downloadBlob(`/api/dossiers/${currentState.id}/export.pdf`, "Relatorio_Reforma.pdf");
+  });
+  el("btnDownloadXlsx").addEventListener("click", () => {
+    if (currentState) downloadBlob(`/api/dossiers/${currentState.id}/export.xlsx`, "Auditoria_Reforma.xlsx");
+  });
+
   el("toggleLgpd").addEventListener("change", async (e) => {
     if (!currentState) return;
     const updated = await apiJson(`/api/dossiers/${currentState.id}/inputs/anonymization`, {
@@ -207,7 +367,6 @@ function bindEvents() {
     renderStateToControls(updated);
   });
 
-  // Presets & Branding save
   document.querySelectorAll(".preset-chip").forEach((chip) => {
     chip.addEventListener("click", () => {
       el("inputPrimaryColor").value = chip.dataset.primary;
@@ -223,7 +382,7 @@ function bindEvents() {
       logo_initials: el("inputLogoInitials").value.trim().toUpperCase(),
       primary_color: el("inputPrimaryColor").value,
       accent_color: el("inputAccentColor").value,
-      footer_left: `${el("inputOfficeName").value.trim()} · Dossiê Reforma Tributária`,
+      footer_left: `${el("inputOfficeName").value.trim()} · Relatório Reforma Tributária`,
       save_as_default: el("chkSaveDefaultBranding").checked,
     };
     const updated = await apiJson(`/api/dossiers/${currentState.id}/branding`, {
@@ -232,10 +391,9 @@ function bindEvents() {
       body: JSON.stringify(payload),
     });
     renderStateToControls(updated);
-    setStatus("Identidade white-label aplicada.");
+    setStatus("Marca do escritório aplicada.");
   });
 
-  // Char counters
   el("inputVerdictTitle").addEventListener("input", () => updateCharCounter(el("inputVerdictTitle"), "cntVerdictTitle", 110));
   el("inputVerdictDesc").addEventListener("input", () => updateCharCounter(el("inputVerdictDesc"), "cntVerdictDesc", 420));
   el("inputStep1Title").addEventListener("input", () => updateCharCounter(el("inputStep1Title"), "cntStep1Title", 95));
@@ -266,13 +424,12 @@ function bindEvents() {
         body: JSON.stringify(patch),
       });
       renderStateToControls(updated);
-      setStatus("Textos e blocos atualizados no preview.");
+      setStatus("Textos e blocos atualizados.");
     } catch (err) {
       alert(err.message);
     }
   });
 
-  // Chat
   document.querySelectorAll(".quick-btn").forEach((btn) => {
     btn.addEventListener("click", () => sendChatMessage(btn.dataset.prompt));
   });
@@ -281,19 +438,25 @@ function bindEvents() {
     sendChatMessage(el("chatInput").value);
   });
 
-  // Zoom controls
-  el("btnZoomFit").addEventListener("click", fitPreviewFrame);
-  el("btnZoom100").addEventListener("click", () => {
-    el("previewFrame").style.transform = "scale(1)";
+  el("btnZoomFit").addEventListener("click", () => {
+    currentZoomMode = "fit";
+    applyPreviewScale();
   });
-  window.addEventListener("resize", fitPreviewFrame);
+  el("btnZoom100").addEventListener("click", () => {
+    currentZoomMode = "100";
+    applyPreviewScale();
+  });
+  window.addEventListener("resize", applyPreviewScale);
 
-  // Upload modal
+  // Upload Modal
   el("btnOpenUpload").addEventListener("click", () => el("uploadModal").classList.remove("hidden"));
   el("btnCloseUpload").addEventListener("click", () => el("uploadModal").classList.add("hidden"));
   el("btnCancelUpload").addEventListener("click", () => el("uploadModal").classList.add("hidden"));
+  el("btnDownloadSamplesZip").addEventListener("click", () => {
+    downloadBlob("/api/public-samples/download.zip", "pacote_arquivos_publicos_br.zip");
+  });
   el("btnRunPublicSamples").addEventListener("click", async () => {
-    setStatus("Baixando e processando os 11 arquivos públicos (NF-e, CT-e, OFX)...");
+    setStatus("Processando os 11 arquivos públicos...");
     try {
       const lgpd = el("toggleLgpd").checked ? "true" : "false";
       const res = await apiJson(`/api/dossiers/from-public-samples?anonymization_active=${lgpd}`, {
@@ -303,11 +466,11 @@ function bindEvents() {
       renderStateToControls(res.state);
       const skipNote = res.skipped_files.length ? ` · ${res.skipped_files.length} evento ignorado` : "";
       setStatus(
-        `Amostras públicas carregadas: ${res.processed_xmls.length} XMLs + ${res.processed_ofx.length} OFXs${skipNote}`
+        `Pronto: ${res.processed_xmls.length} XMLs + ${res.processed_ofx.length} extratos${skipNote}`
       );
     } catch (err) {
       alert(err.message);
-      setStatus("Falha ao processar amostras públicas.");
+      setStatus("Falha ao processar arquivos públicos.");
     }
   });
   el("uploadForm").addEventListener("submit", async (e) => {
@@ -329,12 +492,12 @@ function bindEvents() {
     for (const file of el("upFiles").files) {
       formData.append("files", file);
     }
-    setStatus("Processando XMLs e OFX...");
+    setStatus("Processando arquivos...");
     try {
       const created = await apiJson("/api/dossiers/upload", { method: "POST", body: formData });
       el("uploadModal").classList.add("hidden");
       renderStateToControls(created);
-      setStatus(`Dossiê gerado para ${created.inputs.client_name}!`);
+      setStatus(`Relatório gerado para ${created.inputs.client_name}!`);
     } catch (err) {
       alert(err.message);
       setStatus("Falha ao processar arquivos.");
@@ -346,10 +509,10 @@ async function init() {
   bindEvents();
   try {
     const health = await apiJson("/api/health");
-    el("aiModeBadge").textContent = health.ai_mode === "local_deterministic" ? "Motor Local" : `IA: ${health.ai_mode}`;
+    el("aiModeBadge").textContent = health.ai_mode === "local_deterministic" ? "Online" : "IA Conectada";
     await loadDemo("caso1");
   } catch (err) {
-    setStatus(`Erro ao iniciar workspace: ${err.message}`);
+    setStatus(`Erro ao iniciar: ${err.message}`);
   }
 }
 

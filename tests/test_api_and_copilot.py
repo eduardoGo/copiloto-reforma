@@ -32,7 +32,8 @@ def test_health_e_static_ui(client: TestClient):
 
     r_ui = client.get("/")
     assert r_ui.status_code == 200
-    assert "Copiloto Contábil" in r_ui.text
+    assert "Relatório da Reforma Tributária" in r_ui.text
+    assert "Chat com a IA do Relatório" in r_ui.text
 
 
 def test_demo_branding_editorial_ofx_e_exports(client: TestClient):
@@ -168,3 +169,53 @@ def test_copilot_todos_fluxos_tool_calling(client: TestClient):
     assert r6.status_code == 200
     assert "gerar_resumo_whatsapp" in r6.json()["tools_used"]
     assert "Distribuidora Horizonte" in r6.json()["reply"]["content"]
+
+    # 7. Prompts naturais de chat (sem jargão)
+    r7 = client.post(f"/api/dossiers/{did2}/chat", json={"message": "Por que essas despesas entraram no cálculo?"})
+    assert r7.status_code == 200
+    assert "consultar_auditoria_ofx" in r7.json()["tools_used"]
+    assert "motor" not in r7.json()["reply"]["content"].lower()
+
+    r8 = client.post(f"/api/dossiers/{did2}/chat", json={"message": "E se o aluguel for de pessoa física?"})
+    assert r8.status_code == 200
+    assert "simular_e_se" in r8.json()["tools_used"]
+    assert r8.json()["state_updated"] is False
+    assert "motor" not in r8.json()["reply"]["content"].lower()
+
+
+def test_ativar_descartado_via_api_e_bloquear_conciliado_xml(client: TestClient):
+    did1 = client.post("/api/dossiers/demo/caso1").json()["id"]
+    r_inc = client.patch(f"/api/dossiers/{did1}/ofx/c1_desc_pessoal", json={"active": True})
+    assert r_inc.status_code == 200
+    assert r_inc.json()["calculated"]["ofx_summary"]["eligible_total_annual"] == 282_000.0
+
+    # Upload com item conciliado_xml não pode ser reativado via API
+    fixture_dir = FIXTURES / "caso1_norte_digital"
+    files = [("files", (p.name, p.read_bytes(), "application/octet-stream")) for p in sorted(fixture_dir.iterdir())]
+    meta = {
+        "client_name": "Norte Lock Ltda.",
+        "cnpj": "27.451.890/0001-12",
+        "sector": "servicos",
+        "uf": "SP",
+        "current_regime": "simples_padrao",
+        "annual_revenue": 1_800_000.0,
+        "annual_payroll": 576_000.0,
+        "lair_annual": 446_000.0,
+        "annualize_ofx_factor": 12.0,
+    }
+    up_data = client.post("/api/dossiers/upload", data={"metadata_json": json.dumps(meta)}, files=files).json()
+    conc_item = next(it for it in up_data["inputs"]["ofx_items"] if it["status"] == "conciliado_xml")
+    r_block = client.patch(f"/api/dossiers/{up_data['id']}/ofx/{conc_item['id']}", json={"active": True})
+    assert r_block.status_code == 400
+
+
+def test_ui_sem_iframe_e_sem_jargao():
+    web_dir = Path(__file__).resolve().parent.parent / "web"
+    html_src = (web_dir / "index.html").read_text(encoding="utf-8")
+    js_src = (web_dir / "app.js").read_text(encoding="utf-8")
+    combined = (html_src + "\n" + js_src).lower()
+    assert "<iframe" not in combined
+    assert "motor determinístico" not in combined
+    assert "motor python" not in combined
+    assert "previewshadowhost" in combined
+

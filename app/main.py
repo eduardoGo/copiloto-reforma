@@ -358,13 +358,18 @@ def toggle_ofx_item(dossier_id: str, item_id: str, payload: OfxTogglePayload) ->
     found = False
     for item in state.inputs.ofx_items:
         if item.id == item_id:
+            if item.status == "conciliado_xml" and payload.active:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Despesa já vinculada a Nota Fiscal não pode ser incluída novamente no extrato.",
+                )
             item.active = payload.active
             if payload.legal_reason is not None:
                 item.legal_reason = payload.legal_reason
             found = True
             break
     if not found:
-        raise HTTPException(status_code=404, detail=f"Item OFX '{item_id}' não encontrado.")
+        raise HTTPException(status_code=404, detail=f"Item do extrato '{item_id}' não encontrado.")
     state.calculated = calculate_dossier(state.inputs)
     state.updated_at = now_iso()
     return _get_storage().save_dossier(state)

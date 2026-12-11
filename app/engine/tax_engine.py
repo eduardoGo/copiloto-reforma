@@ -64,11 +64,16 @@ def _aggregate_ofx(inputs: DossieInputs) -> OfxSummary:
     discarded_total = 0.0
 
     for item in inputs.ofx_items:
+        if item.status == "conciliado_xml":
+            continue
         if item.status == "elegivel":
             eligible_count += 1
+        elif item.status == "revisao":
+            review_count += 1
+
+        if item.active:
+            eligible_total += item.annual_amount
             potential_total += item.annual_amount
-            if item.active:
-                eligible_total += item.annual_amount
             key = (item.category, item.group_label)
             if key not in groups_map:
                 groups_map[key] = {
@@ -77,16 +82,13 @@ def _aggregate_ofx(inputs: DossieInputs) -> OfxSummary:
                     "pattern_tag": item.pattern_tag,
                     "item_ids": [],
                     "annual_amount": 0.0,
-                    "active": False,
+                    "active": True,
                 }
             groups_map[key]["item_ids"].append(item.id)
             groups_map[key]["annual_amount"] += item.annual_amount
-            if item.active:
-                groups_map[key]["active"] = True
-        elif item.status == "revisao":
-            review_count += 1
-            if item.active:
-                eligible_total += item.annual_amount
+            groups_map[key]["active"] = True
+        else:
+            if item.status == "elegivel":
                 potential_total += item.annual_amount
                 key = (item.category, item.group_label)
                 if key not in groups_map:
@@ -96,12 +98,12 @@ def _aggregate_ofx(inputs: DossieInputs) -> OfxSummary:
                         "pattern_tag": item.pattern_tag,
                         "item_ids": [],
                         "annual_amount": 0.0,
-                        "active": True,
+                        "active": False,
                     }
                 groups_map[key]["item_ids"].append(item.id)
                 groups_map[key]["annual_amount"] += item.annual_amount
-        elif item.status == "descartado":
-            discarded_total += item.annual_amount
+            elif item.status == "descartado":
+                discarded_total += item.annual_amount
 
     groups: list[OfxGroupRow] = []
     for g in sorted(groups_map.values(), key=lambda x: x["annual_amount"], reverse=True):
@@ -134,7 +136,7 @@ def _aggregate_ofx(inputs: DossieInputs) -> OfxSummary:
 
 
 def _build_discarded_summary(inputs: DossieInputs) -> str:
-    discarded_items = [it for it in inputs.ofx_items if it.status == "descartado"]
+    discarded_items = [it for it in inputs.ofx_items if it.status == "descartado" and not it.active]
     if not discarded_items:
         return "Nenhum gasto inelegível pendente foi detectado nos extratos importados."
     grouped: dict[str, float] = {}

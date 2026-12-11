@@ -170,16 +170,20 @@ def _call_gemini_chat(
 
 
 def _run_local_deterministic_copilot(user_message: str, state: DossieState) -> tuple[str, list[str], bool]:
-    """Interpretador determinístico local usando exatamente as mesmas tools de auditoria e recálculo."""
+    """Interpretador local com consultas e recálculos exatos nas regras do relatório."""
     msg = user_message.strip()
     low = msg.lower()
 
-    # 1. Aplicar exclusão / marcação de aluguel PF ou reativação no OFX oficial
-    if ("tirar" in low or "desativ" in low or "remov" in low or "pf" in low or "aplicar" in low or "reativar" in low) and (
-        "aluguel" in low or "frete" in low or "saas" in low or "oficina" in low or "marketing" in low or "anuncio" in low or "ofx" in low
+    # 1. Aplicar exclusão / marcação de aluguel PF ou reativação no extrato
+    is_pf_question = ("aluguel" in low and ("pf" in low or "física" in low or "fisica" in low))
+    if is_pf_question or (
+        ("tirar" in low or "desativ" in low or "remov" in low or "pf" in low or "aplicar" in low or "reativar" in low)
+        and ("aluguel" in low or "frete" in low or "saas" in low or "oficina" in low or "marketing" in low or "anuncio" in low or "ofx" in low or "extrato" in low)
     ):
         # Verifica se é apenas simulação ("simular", "e se", "sem aplicar") ou alteração real
-        is_sim_only = ("simul" in low or "e se" in low or "hipot" in low) and ("aplicar" not in low and "regerar" not in low)
+        is_sim_only = (is_pf_question or "simul" in low or "e se" in low or "hipot" in low) and (
+            "aplicar" not in low and "regerar" not in low and "tirar" not in low and "recalcular" not in low
+        )
         target_term = "aluguel"
         for cand in ("aluguel", "frete", "oficina", "saas", "marketing", "anuncio", "equip", "prestador", "ti"):
             if cand in low:
@@ -194,12 +198,12 @@ def _run_local_deterministic_copilot(user_message: str, state: DossieState) -> t
             cred_sim = fmt_brl(res["credito_ofx_2027_simulado"])
             removidos = ", ".join(res["despesas_ofx_desativadas"]) or f"categoria '{target_term}'"
             return (
-                f"**Simulação concluída no motor determinístico** (sem alterar o PDF salvo):\n"
-                f"• Se desconsiderarmos **{removidos}** (ex.: pagamento a Pessoa Física que não gera crédito):\n"
-                f"  - Base elegível no OFX cai de {fmt_brl(res['ofx_ativo_original'])} para **{fmt_brl(res['ofx_ativo_simulado'])}/ano**.\n"
-                f"  - Crédito potencial do OFX em 2027 ajusta de {cred_orig} para **{cred_sim}/ano**.\n"
-                f"  - Desembolso no regime recomendado em 2027: **{des_sim}** (era {des_orig}).\n\n"
-                f"Se quiser efetivar essa exclusão no dossiê, digite *\"Aplicar: tirar {target_term} PF e recalcular\"*.",
+                f"**Simulação feita com os dados deste relatório** (sem alterar o PDF salvo):\n"
+                f"• Se tirarmos **{removidos}** (por exemplo, pagamento para Pessoa Física que não gera crédito):\n"
+                f"  - As despesas consideradas caem de {fmt_brl(res['ofx_ativo_original'])} para **{fmt_brl(res['ofx_ativo_simulado'])}/ano**.\n"
+                f"  - O crédito estimado em 2027 ajusta de {cred_orig} para **{cred_sim}/ano**.\n"
+                f"  - Imposto total no cenário recomendado em 2027: **{des_sim}** (antes era {des_orig}).\n\n"
+                f"Se quiser aplicar essa mudança no relatório agora, digite *\"Aplicar: tirar {target_term} PF e recalcular\"*.",
                 ["simular_e_se"],
                 False,
             )
@@ -210,29 +214,29 @@ def _run_local_deterministic_copilot(user_message: str, state: DossieState) -> t
             {
                 "item_id_ou_termo": target_term,
                 "ativo": ativo,
-                "motivo": "Ajustado pelo contador via Copiloto (aluguel PF/reclassificação não creditável)" if not ativo else "Reativado pelo contador via Copiloto",
+                "motivo": "Ajustado pelo contador no chat (aluguel pago a Pessoa Física não gera crédito)" if not ativo else "Incluído manualmente pelo contador",
             },
             state,
         )
         if not res.get("ok"):
-            return res.get("mensagem", "Item não localizado."), ["alterar_item_ofx_e_recalcular"], False
+            return res.get("mensagem", "Não encontrei essa despesa no extrato."), ["alterar_item_ofx_e_recalcular"], False
         itens_txt = ", ".join(res["itens_alterados"])
-        acao = "reativados" if ativo else "desativados"
+        acao = "incluídos no cálculo" if ativo else "retirados do cálculo"
         return (
-            f"**Dossiê recalculado com sucesso!** Os itens **{itens_txt}** foram **{acao}** na auditoria OFX.\n"
-            f"• Novo total elegível no OFX: **{fmt_brl(res['novo_ofx_elegivel_anual'])}/ano**\n"
-            f"• Novo crédito estimado em 2027: **{fmt_brl(res['novo_credito_2027'])}/ano** (2033: **{fmt_brl(res['novo_credito_2033'])}/ano**)\n"
-            f"• Regime recomendado mantido: **{res['regime_recomendado']}**.\n"
-            f"O preview ao lado já foi atualizado automaticamente.",
+            f"**Pronto! Relatório recalculado com os novos valores.** Os itens **{itens_txt}** foram **{acao}**.\n"
+            f"• Novo total considerado do extrato: **{fmt_brl(res['novo_ofx_elegivel_anual'])}/ano**\n"
+            f"• Novo crédito estimado em 2027: **{fmt_brl(res['novo_credito_2027'])}/ano** (e **{fmt_brl(res['novo_credito_2033'])}/ano** em 2033)\n"
+            f"• Recomendação atual: **{res['regime_recomendado']}**.\n"
+            f"A visualização no centro já foi atualizada.",
             ["alterar_item_ofx_e_recalcular"],
             updated,
         )
 
     # 2. WhatsApp para o cliente
-    if "whatsapp" in low or "mensagem" in low or "cliente" in low and ("resumo" in low or "explic" in low or "mandar" in low):
+    if "whatsapp" in low or "mensagem" in low or ("cliente" in low and ("resumo" in low or "explic" in low or "mandar" in low or "criar" in low)):
         res, _ = dispatch_tool("gerar_resumo_whatsapp", {}, state)
         return (
-            f"Aqui está a mensagem pronta para enviar ao cliente no WhatsApp (com os números oficiais do motor):\n\n---\n{res['mensagem_whatsapp']}",
+            f"Aqui está a mensagem pronta para enviar ao cliente no WhatsApp (com os números deste relatório):\n\n---\n{res['mensagem_whatsapp']}",
             ["gerar_resumo_whatsapp"],
             False,
         )
@@ -247,8 +251,8 @@ def _run_local_deterministic_copilot(user_message: str, state: DossieState) -> t
             )
             res, updated = dispatch_tool("atualizar_editorial", {"campo": "verdict_title", "valor": novo_titulo}, state)
             return (
-                f"**Veredito atualizado para tom conservador** e refletido no preview:\n"
-                f"\"{res['valor']}\"\n\nTodos os números das tabelas e gráficos continuam protegidos pelo motor determinístico.",
+                f"**Texto da recomendação ajustado para um tom mais conservador** (já atualizado na página ao lado):\n"
+                f"\"{res['valor']}\"\n\nTodos os números das tabelas e gráficos foram preservados.",
                 ["atualizar_editorial"],
                 updated,
             )
@@ -257,7 +261,7 @@ def _run_local_deterministic_copilot(user_message: str, state: DossieState) -> t
         campo = "show_b2b_pricing" if ("b2b" in low or "cola" in low) else "show_icms_st_guardrail"
         res, updated = dispatch_tool("atualizar_editorial", {"campo": campo, "valor": False}, state)
         return (
-            f"Bloco opcional (`{campo}`) ocultado no preview e no próximo PDF gerado.",
+            "Bloco opcional ocultado da visualização e do próximo PDF gerado.",
             ["atualizar_editorial"],
             updated,
         )
@@ -267,7 +271,7 @@ def _run_local_deterministic_copilot(user_message: str, state: DossieState) -> t
         res, _ = dispatch_tool("consultar_excecoes_st", {}, state)
         if not res["excecoes"]:
             return (
-                f"Neste dossiê não há operações com histórico de ICMS-ST sinalizadas (Confiabilidade dos dados: **{res['confiabilidade_pct']}%**).",
+                f"Neste relatório não há operações com histórico de ICMS-ST sinalizadas (Confiabilidade dos dados: **{res['confiabilidade_pct']}%**).",
                 ["consultar_excecoes_st"],
                 False,
             )
@@ -276,32 +280,35 @@ def _run_local_deterministic_copilot(user_message: str, state: DossieState) -> t
             for e in res["excecoes"]
         )
         return (
-            f"**Auditoria de ICMS-ST ({res['percentual_vendas_st']}% das vendas | Confiabilidade: {res['confiabilidade_pct']}%):**\n"
-            f"{linhas}\n\nTodos os itens constam isolados na aba `Excecoes_ST` da Planilha Excel para apuração de estoque em 31/12/2026.",
+            f"**Notas com ICMS-ST ({res['percentual_vendas_st']}% das vendas | Confiabilidade: {res['confiabilidade_pct']}%):**\n"
+            f"{linhas}\n\nTodos esses itens estão separados na aba `Excecoes_ST` do Excel para conferência antes da decisão final.",
             ["consultar_excecoes_st"],
             False,
         )
 
     # 5. Simular repasse de preço B2B ("e se repassar 50%")
     m_pct = re.search(r"repass\w*\s+(\d{1,3})\s*%", low)
-    if m_pct or "e se" in low:
+    if m_pct or ("e se" in low and "aluguel" not in low):
         pct = float(m_pct.group(1)) if m_pct else 50.0
         res, _ = dispatch_tool("simular_e_se", {"repasse_preco_pct": pct}, state)
         return (
-            f"**Simulação 'E se...' com {pct:.0f}% de repasse do imposto no preço B2B:**\n"
-            f"• Novo desembolso tributário líquido em 2027 ({res['regime_recomendado_simulado']}): **{fmt_brl(res['desembolso_2027_simulado'] or 0)}/ano** "
-            f"(no cenário base sem repasse era {fmt_brl(res['desembolso_2027_original'] or 0)}/ano).\n"
-            f"• O comparativo original do PDF permanece intacto.",
+            f"**Simulação com {pct:.0f}% de repasse do imposto no preço B2B:**\n"
+            f"• Novo imposto líquido estimado em 2027 ({res['regime_recomendado_simulado']}): **{fmt_brl(res['desembolso_2027_simulado'] or 0)}/ano** "
+            f"(sem repasse era {fmt_brl(res['desembolso_2027_original'] or 0)}/ano).\n"
+            f"• O comparativo principal do PDF permanece intacto.",
             ["simular_e_se"],
             False,
         )
 
-    # 6. Auditar OFX (padrão / perguntas sobre números do extrato)
-    if "ofx" in low or "extrato" in low or "audit" in low or "descart" in low or "onde saiu" in low or "por que" in low:
+    # 6. Conferir despesas do extrato (padrão / perguntas sobre números do extrato)
+    if (
+        "ofx" in low or "extrato" in low or "audit" in low or "descart" in low
+        or "onde saiu" in low or "por que" in low or "despesa" in low or "entraram" in low
+    ):
         res_elig, _ = dispatch_tool("consultar_auditoria_ofx", {"status": "elegivel"}, state)
         res_desc, _ = dispatch_tool("consultar_auditoria_ofx", {"status": "descartado"}, state)
         elig_lines = "\n".join(
-            f"• **{it['grupo']}** (`{it['ativo'] and 'ATIVO' or 'INATIVO'}`): **{fmt_brl(it['valor_anual'])}/ano** — {it['motivo']}"
+            f"• **{it['grupo']}** (`{it['ativo'] and 'INCLUÍDA' or 'DESMARCADA'}`): **{fmt_brl(it['valor_anual'])}/ano** — {it['motivo']}"
             for it in res_elig["itens"]
         )
         desc_lines = "\n".join(
@@ -309,10 +316,10 @@ def _run_local_deterministic_copilot(user_message: str, state: DossieState) -> t
             for it in res_desc["itens"]
         )
         return (
-            f"**Auditoria completa do Extrato Bancário (OFX):**\n"
-            f"Crédito potencial ativo: **{fmt_brl(res_elig['credito_2027_ativo'])}/ano em 2027** (e **{fmt_brl(res_elig['credito_2033_ativo'])}/ano em 2033**).\n\n"
-            f"**Itens Elegíveis mapeados:**\n{elig_lines or '• Nenhum item elegível ativo.'}\n\n"
-            f"**Descartados automaticamente por lei:**\n{desc_lines or '• Nenhum item descartado.'}",
+            f"**Conferência das despesas do extrato bancário:**\n"
+            f"Crédito potencial considerado: **{fmt_brl(res_elig['credito_2027_ativo'])}/ano em 2027** (e **{fmt_brl(res_elig['credito_2033_ativo'])}/ano em 2033**).\n\n"
+            f"**Despesas incluídas por lei (se tiverem Nota Fiscal):**\n{elig_lines or '• Nenhuma despesa elegível marcada no momento.'}\n\n"
+            f"**Descartadas por padrão (não geram crédito na regra geral):**\n{desc_lines or '• Nenhum item descartado.'}",
             ["consultar_auditoria_ofx"],
             False,
         )
@@ -321,14 +328,14 @@ def _run_local_deterministic_copilot(user_message: str, state: DossieState) -> t
     res_all, _ = dispatch_tool("consultar_auditoria_ofx", {"status": "all"}, state)
     kpi0 = state.calculated.kpis[0]
     return (
-        f"Estou conectado ao motor determinístico deste dossiê (**{state.inputs.client_name}**).\n\n"
+        f"Estou aqui para tirar dúvidas sobre o relatório da **{state.inputs.client_name}**.\n\n"
         f"• Recomendação atual: **{state.calculated.recommended_regime_label}** ({kpi0.label}: **{kpi0.value_formatted}**).\n"
-        f"• Base auditada no OFX: **{res_all['quantidade']} lançamentos/grupos** ({fmt_brl(res_all['credito_2027_ativo'])}/ano de crédito potencial em 2027).\n\n"
-        f"Você pode me pedir, por exemplo:\n"
-        f"1. *\"Auditar itens do OFX\"* (mostra cada valor e justificativa legal)\n"
-        f"2. *\"Simular sem aluguel PF\"* ou *\"Aplicar: tirar aluguel PF e recalcular\"*\n"
+        f"• Despesas mapeadas no extrato: **{res_all['quantidade']} lançamentos** ({fmt_brl(res_all['credito_2027_ativo'])}/ano de crédito em 2027).\n\n"
+        f"Você pode perguntar, por exemplo:\n"
+        f"1. *\"Por que essas despesas entraram no cálculo?\"*\n"
+        f"2. *\"E se o aluguel for de pessoa física?\"* ou *\"Aplicar: tirar aluguel PF e recalcular\"*\n"
         f"3. *\"Quais notas têm ICMS-ST?\"* ou *\"E se repassar 50% no preço?\"*\n"
-        f"4. *\"Gerar resumo para WhatsApp\"* ou *\"Deixar o veredito mais conservador\"*",
+        f"4. *\"Criar resumo para WhatsApp do cliente\"* ou *\"Deixar a recomendação mais conservadora\"*",
         ["consultar_auditoria_ofx"],
         False,
     )

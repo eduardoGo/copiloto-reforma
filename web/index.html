@@ -3,63 +3,68 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Copiloto Reforma · Workspace do Contador</title>
+  <title>Relatório da Reforma Tributária · Workspace do Contador</title>
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
   <header class="topbar">
     <div class="topbar-left">
-      <div class="app-logo">CR</div>
+      <div class="app-logo">RT</div>
       <div>
-        <div class="app-title">Copiloto Contábil · Reforma Tributária</div>
-        <div class="app-sub" id="statusBar">Carregando base determinística...</div>
+        <div class="app-title">Relatório da Reforma Tributária</div>
+        <div class="app-sub" id="statusBar">Carregando relatório...</div>
       </div>
     </div>
 
     <div class="topbar-center">
-      <button class="btn-case active" id="btnCaso1" data-case="caso1">Caso 1: Simples B2B</button>
-      <button class="btn-case" id="btnCaso2" data-case="caso2">Caso 2: Presumido → Real</button>
-      <button class="btn-outline" id="btnOpenUpload">+ Novo Upload XML/OFX</button>
+      <label class="client-picker">
+        <span>Empresa:</span>
+        <select id="clientSelect">
+          <option value="demo:caso1">Exemplo: Norte Digital (Serviços · Simples)</option>
+          <option value="demo:caso2">Exemplo: Distribuidora Horizonte (Atacado · Presumido)</option>
+        </select>
+      </label>
+      <button type="button" class="btn-outline" id="btnOpenUpload">+ Nova Análise (Subir Arquivos)</button>
     </div>
 
     <div class="topbar-right">
       <label class="lgpd-switch" title="Mascara nomes e CNPJs antes de enviar contexto para IA">
         <input type="checkbox" id="toggleLgpd" checked />
-        <span>Ativar anonimização de cliente (LGPD)</span>
+        <span>Ativar anonimização de cliente</span>
       </label>
-      <a class="btn-secondary" id="btnDownloadXlsx" href="#" target="_blank">Baixar Excel Auditável</a>
-      <a class="btn-primary" id="btnDownloadPdf" href="#" target="_blank">Baixar PDF (2 págs)</a>
+      <button type="button" class="btn-secondary" id="btnDownloadXlsx">Baixar Excel</button>
+      <button type="button" class="btn-primary" id="btnDownloadPdf">Baixar PDF</button>
     </div>
   </header>
 
   <main class="workspace">
-    <!-- Coluna Esquerda: Controles 80/20 -->
+    <!-- Coluna Esquerda: Despesas e Customização -->
     <aside class="panel panel-left">
       <div class="tabs">
-        <button class="tab-btn active" data-tab="ofx">OFX &amp; Auditoria</button>
-        <button class="tab-btn" data-tab="brand">Marca &amp; Textos</button>
+        <button type="button" class="tab-btn active" data-tab="ofx">Despesas do Extrato</button>
+        <button type="button" class="tab-btn" data-tab="brand">Marca e Textos</button>
       </div>
 
       <section class="tab-content active" id="tab-ofx">
         <div class="summary-pill-box">
           <div>
-            <span class="mini-label">OFX Elegível Ativo</span>
+            <span class="mini-label">Despesas sem nota incluídas</span>
             <strong id="ofxTotalDisplay">R$ 0/ano</strong>
           </div>
           <div>
-            <span class="mini-label">Crédito 2027</span>
+            <span class="mini-label">Crédito estimado (2027)</span>
             <strong id="ofxCredit27Display" class="text-gain">R$ 0</strong>
           </div>
         </div>
         <p class="helper-text">
-          Desmarque despesas que não geram crédito (ex.: aluguel pago a Pessoa Física) para recalcular o dossiê em tempo real.
+          Marque ou desmarque qualquer despesa do extrato bancário para recalcular o relatório e o PDF na hora.
         </p>
         <div id="ofxList" class="ofx-list"></div>
       </section>
 
       <section class="tab-content" id="tab-brand">
         <div class="form-section">
-          <h4>Identidade do Escritório (White-Label)</h4>
+          <h4>Identidade do Escritório (Marca Própria)</h4>
           <label class="field">
             <span>Nome do Escritório</span>
             <input type="text" id="inputOfficeName" maxlength="48" />
@@ -87,17 +92,17 @@
             <input type="checkbox" id="chkSaveDefaultBranding" />
             <span>Salvar como padrão do escritório</span>
           </label>
-          <button type="button" class="btn-outline full" id="btnSaveBranding">Aplicar Marca no Preview</button>
+          <button type="button" class="btn-outline full" id="btnSaveBranding">Aplicar Marca no Relatório</button>
         </div>
 
         <div class="form-section">
-          <h4>Textos Editáveis (com trava de 2 páginas)</h4>
+          <h4>Textos Editáveis (máximo de 2 páginas)</h4>
           <label class="field">
-            <span>Título do Veredito <small id="cntVerdictTitle">0/110</small></span>
+            <span>Título da Recomendação <small id="cntVerdictTitle">0/110</small></span>
             <input type="text" id="inputVerdictTitle" maxlength="110" />
           </label>
           <label class="field">
-            <span>Resumo do Veredito <small id="cntVerdictDesc">0/420</small></span>
+            <span>Resumo da Recomendação <small id="cntVerdictDesc">0/420</small></span>
             <textarea id="inputVerdictDesc" rows="4" maxlength="420"></textarea>
           </label>
           <label class="field">
@@ -110,61 +115,65 @@
           </label>
 
           <h4>Blocos Opcionais (Página 2)</h4>
-          <label class="checkbox-inline"><input type="checkbox" id="chkBlockOfx" /><span>Tabela de Créditos OFX</span></label>
-          <label class="checkbox-inline"><input type="checkbox" id="chkBlockB2B" /><span>Cola Comercial: Preço Líquido B2B</span></label>
-          <label class="checkbox-inline"><input type="checkbox" id="chkBlockSuppliers" /><span>Fornecedores Simples &amp; Split Payment</span></label>
-          <label class="checkbox-inline"><input type="checkbox" id="chkBlockSt" /><span>Guardrail de Revisão (ICMS-ST)</span></label>
+          <label class="checkbox-inline"><input type="checkbox" id="chkBlockOfx" /><span>Tabela de despesas do extrato</span></label>
+          <label class="checkbox-inline"><input type="checkbox" id="chkBlockB2B" /><span>Comparativo de preço para clientes empresas</span></label>
+          <label class="checkbox-inline"><input type="checkbox" id="chkBlockSuppliers" /><span>Fornecedores do Simples e fluxo de caixa</span></label>
+          <label class="checkbox-inline"><input type="checkbox" id="chkBlockSt" /><span>Alerta de itens com ICMS-ST</span></label>
 
           <button type="button" class="btn-primary full" id="btnSaveEditorial">Salvar Textos e Blocos</button>
         </div>
       </section>
     </aside>
 
-    <!-- Coluna Central: Preview Fiel do PDF -->
+    <!-- Coluna Central: Visualização Fiel do Relatório em Shadow DOM -->
     <section class="panel panel-center">
       <div class="preview-toolbar">
-        <span id="previewMeta" class="preview-meta">Preview A4 (2 páginas)</span>
+        <span id="previewMeta" class="preview-meta">Visualização do Relatório (2 páginas A4)</span>
         <div class="preview-actions">
-          <button type="button" class="btn-mini" id="btnZoomFit">Ajustar</button>
-          <button type="button" class="btn-mini" id="btnZoom100">100%</button>
+          <button type="button" class="btn-mini" id="btnZoomFit">Ajustar na tela</button>
+          <button type="button" class="btn-mini" id="btnZoom100">Tamanho real (100%)</button>
         </div>
       </div>
       <div class="preview-stage" id="previewStage">
-        <iframe id="previewFrame" title="Preview do Dossiê A4"></iframe>
+        <div class="preview-scale-wrap" id="previewScaleWrap">
+          <div id="previewShadowHost"></div>
+        </div>
       </div>
     </section>
 
-    <!-- Coluna Direita: Copiloto do Dossiê -->
+    <!-- Coluna Direita: Chat com a IA do Relatório -->
     <aside class="panel panel-right">
       <div class="chat-header">
         <div>
-          <h4>Copiloto do Dossiê</h4>
-          <p>Audita XML/OFX e recalcula no motor Python — zero conta de cabeça.</p>
+          <h4>Chat com a IA do Relatório</h4>
+          <p>Tire dúvidas sobre os números, simule cenários ou peça ajustes no texto.</p>
         </div>
-        <span class="ai-badge" id="aiModeBadge">Motor Local</span>
-      </div>
-
-      <div class="quick-prompts">
-        <button type="button" class="quick-btn" data-prompt="Auditar itens do OFX">Auditar itens do OFX</button>
-        <button type="button" class="quick-btn" data-prompt="Simular sem aluguel PF">Simular sem aluguel PF</button>
-        <button type="button" class="quick-btn" data-prompt="Gerar resumo para WhatsApp">Resumo p/ WhatsApp</button>
-        <button type="button" class="quick-btn" data-prompt="Deixar o veredito mais conservador">Veredito mais conservador</button>
+        <span class="ai-badge" id="aiModeBadge">Online</span>
       </div>
 
       <div class="chat-feed" id="chatFeed"></div>
 
-      <form class="chat-form" id="chatForm">
-        <input type="text" id="chatInput" placeholder="Ex.: Tira aluguel PF e recalcula, ou explique o ICMS-ST..." autocomplete="off" />
-        <button type="submit" class="btn-primary">Enviar</button>
-      </form>
+      <div class="chat-composer">
+        <div class="suggestions-label">Sugestões para perguntar (clique para enviar):</div>
+        <div class="quick-prompts">
+          <button type="button" class="quick-btn" data-prompt="Por que essas despesas entraram no cálculo?">Por que essas despesas entraram no cálculo?</button>
+          <button type="button" class="quick-btn" data-prompt="E se o aluguel for de pessoa física?">E se o aluguel for de pessoa física?</button>
+          <button type="button" class="quick-btn" data-prompt="Criar resumo para WhatsApp do cliente">Criar resumo para WhatsApp do cliente</button>
+          <button type="button" class="quick-btn" data-prompt="Deixar a recomendação mais conservadora">Deixar a recomendação mais conservadora</button>
+        </div>
+        <form class="chat-form" id="chatForm">
+          <input type="text" id="chatInput" placeholder="Pergunte qualquer coisa sobre o relatório..." autocomplete="off" />
+          <button type="submit" class="btn-primary">Enviar</button>
+        </form>
+      </div>
     </aside>
   </main>
 
-  <!-- Modal Upload XML / OFX -->
+  <!-- Modal Nova Análise com Arquivos -->
   <div class="modal-backdrop hidden" id="uploadModal">
     <div class="modal-card">
       <div class="modal-head">
-        <h3>Gerar Dossiê com Arquivos Reais (XML + OFX/CSV)</h3>
+        <h3>Nova Análise com Arquivos da Empresa</h3>
         <button type="button" class="btn-mini" id="btnCloseUpload">Fechar</button>
       </div>
       <div class="public-samples-box">
@@ -172,11 +181,11 @@
           Testar com arquivos reais encontrados na internet (11 arquivos públicos: NF-e, CT-e, BB, Itaú, Santander)
         </div>
         <div class="public-samples-desc">
-          Inclui NF-e com ICMS-ST (CST 60 / CSOSN 500), fornecedor do Simples (CRT=1), CT-e de frete, Carta de Correção (CC-e) e extratos OFX brasileiros reais.
+          Inclui notas fiscais com ICMS-ST, fornecedor do Simples Nacional, conhecimento de frete (CT-e), Carta de Correção e extratos bancários reais.
         </div>
         <div class="public-samples-actions">
           <button type="button" class="btn-secondary" id="btnRunPublicSamples">Processar 11 arquivos públicos agora (1 clique)</button>
-          <a class="btn-outline" href="/api/public-samples/download.zip" download>Baixar pacote .zip p/ subir manualmente</a>
+          <button type="button" class="btn-outline" id="btnDownloadSamplesZip">Baixar pacote .zip p/ subir manualmente</button>
         </div>
       </div>
       <form id="uploadForm" class="upload-form">
@@ -228,17 +237,17 @@
         </div>
         <div class="field-row">
           <label class="field">
-            <span>Fator Anualização do Extrato (ex.: 12 p/ 1 mês)</span>
+            <span>Período do extrato (12 = 1 mês, 1 = ano inteiro)</span>
             <input type="number" id="upFactor" value="12" min="1" max="24" step="1" />
           </label>
           <label class="field">
-            <span>Arquivos XML NF-e/NFS-e e OFX/CSV</span>
+            <span>Notas fiscais (XML) e extrato bancário (OFX ou CSV)</span>
             <input type="file" id="upFiles" multiple accept=".xml,.ofx,.csv" />
           </label>
         </div>
         <div class="modal-actions">
           <button type="button" class="btn-outline" id="btnCancelUpload">Cancelar</button>
-          <button type="submit" class="btn-primary">Processar Arquivos e Gerar Dossiê</button>
+          <button type="submit" class="btn-primary">Gerar Relatório com Arquivos</button>
         </div>
       </form>
     </div>

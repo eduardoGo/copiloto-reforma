@@ -123,3 +123,17 @@ def test_desativar_item_ofx_recalcula_creditos():
     assert calc.ofx_summary.credit_2027_annual == 40_320.0
     lr_ofx = next(r for r in calc.regime_rows if r.regime_key == "lucro_real_ofx")
     assert lr_ofx.year_2027.amount == 1_056_408.0
+
+
+def test_ativar_item_descartado_entra_no_calculo():
+    base = build_demo_caso1()
+    inputs_mod = copy.deepcopy(base.inputs)
+    for item in inputs_mod.ofx_items:
+        if item.id == "c1_desc_pessoal":  # R$ 42.000 descartado por padrão
+            item.active = True
+
+    calc = calculate_dossier(inputs_mod)
+    assert calc.ofx_summary.eligible_total_annual == 282_000.0
+    assert calc.ofx_summary.credit_2027_annual == 29_610.0
+    assert "Gastos pessoais" not in calc.discarded_summary
+

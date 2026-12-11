@@ -176,31 +176,35 @@
 
     <!-- ==================== TELA 2: CLASSIFICAR EXTRATO ==================== -->
     <section class="screen" id="screen-2">
-      <div class="s2-impact-bar">
-        <div class="impact-metric main-metric">
-          <span class="mini-label" id="s2EconomyLabel">Resultado estimado em 2027</span>
-          <strong id="s2Economy27" class="text-gain">R$ 0/ano</strong>
-          <small id="s2EconomySub">—</small>
+      <div class="s2-triage-header">
+        <div class="triage-progress-block">
+          <div class="triage-progress-top">
+            <span class="mini-label">Progresso da revisão do extrato</span>
+            <strong id="s2ProgressText">0 de 0 revisadas</strong>
+          </div>
+          <div class="triage-progress-track">
+            <div class="triage-progress-fill" id="s2ProgressFill" style="width: 0%;"></div>
+          </div>
+          <small id="pendingAlertBanner" class="triage-note">Carregando lançamentos...</small>
         </div>
-        <div class="impact-metric">
-          <span class="mini-label">Despesas sem nota incluídas</span>
-          <strong id="ofxTotalDisplay">R$ 0/ano</strong>
-          <small>somadas no cálculo atual</small>
-        </div>
-        <div class="impact-metric">
-          <span class="mini-label">Crédito do extrato (2027)</span>
-          <strong id="ofxCredit27Display" class="text-gain">R$ 0/ano</strong>
-          <small>apenas sobre itens confirmados</small>
-        </div>
-        <div class="impact-metric">
-          <span class="mini-label">Pendentes (R$ 0 no cálculo)</span>
-          <strong id="s2PendingDisplay">0 itens</strong>
-          <small id="s2PendingPotential">fora do total até confirmação</small>
-        </div>
-        <button type="button" class="btn-primary s2-cta" id="btnGoStep3">Avançar para Relatório Final →</button>
-      </div>
 
-      <div id="pendingAlertBanner" class="pending-alert hidden"></div>
+        <div class="impact-metric">
+          <span class="mini-label">Crédito confirmado (2027)</span>
+          <strong id="ofxCredit27Display" class="text-gain">R$ 0/ano</strong>
+          <small>sobre <span id="ofxTotalDisplay">R$ 0/ano</span> sem NF</small>
+        </div>
+
+        <div class="impact-metric">
+          <span class="mini-label">Ainda em aberto (2027)</span>
+          <strong id="s2PendingPotentialVal" class="text-amber">R$ 0</strong>
+          <small id="s2PendingDisplay">0 pendentes</small>
+        </div>
+
+        <button type="button" class="btn-primary s2-cta" id="btnGoStep3">
+          <span>Ver Relatório Final →</span>
+          <small id="s2PreviewHint">Prévia: —</small>
+        </button>
+      </div>
 
       <div class="s2-grid">
         <section class="panel" id="ofxTriagePanel">

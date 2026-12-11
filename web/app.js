@@ -94,7 +94,9 @@ function applyPreviewScale() {
 
   const rawWidth = Math.max(pagesBox.scrollWidth || 822, 822);
   const rawHeight = pagesBox.scrollHeight || 2280;
-  const available = Math.max(360, stage.clientWidth - 28);
+  wrap.style.width = "0px";
+  const measuredStage = Math.min(stage.getBoundingClientRect().width || stage.clientWidth, window.innerWidth);
+  const available = Math.max(240, measuredStage - 16);
   const scale = currentZoomMode === "100" ? 1.0 : Math.min(1.0, available / rawWidth);
 
   host.style.width = `${rawWidth}px`;
@@ -156,10 +158,14 @@ function getDefaultSelectedItemId(state) {
   if (selectedOfxItemId && items.some((it) => it.id === selectedOfxItemId && it.status !== "conciliado_xml")) {
     return selectedOfxItemId;
   }
-  const firstPending = items.find((it) => !it.active && it.status === "revisao");
-  if (firstPending) return firstPending.id;
-  const firstEditable = items.find((it) => it.status !== "conciliado_xml");
-  return firstEditable ? firstEditable.id : null;
+  const pendingSorted = items
+    .filter((it) => !it.active && it.status === "revisao")
+    .sort((a, b) => b.annual_amount - a.annual_amount);
+  if (pendingSorted.length) return pendingSorted[0].id;
+  const editableSorted = items
+    .filter((it) => it.status !== "conciliado_xml")
+    .sort((a, b) => b.annual_amount - a.annual_amount);
+  return editableSorted.length ? editableSorted[0].id : null;
 }
 
 function hideSuggestionCard() {
@@ -206,6 +212,9 @@ function selectOfxItem(itemId, focusInput = false) {
   });
   renderSelectedClassifierItem(currentState);
   if (focusInput && item.status !== "conciliado_xml") {
+    if (window.innerWidth <= 900) {
+      el("classifierPanel").scrollIntoView({ behavior: "smooth", block: "start" });
+    }
     el("classifyNoteInput").focus();
   }
 }
@@ -249,6 +258,12 @@ function renderOfxGroups(state) {
       discardedOrUnchecked.push(item);
     }
   }
+
+  const byAmountDesc = (a, b) => b.annual_amount - a.annual_amount;
+  waiting.sort(byAmountDesc);
+  included.sort(byAmountDesc);
+  discardedOrUnchecked.sort(byAmountDesc);
+  matchedXml.sort(byAmountDesc);
 
   const showPending = currentOfxFilter === "all" || currentOfxFilter === "pending";
   const showIncluded = currentOfxFilter === "all" || currentOfxFilter === "included";
@@ -417,23 +432,35 @@ function renderStateToControls(state) {
   el("s1Eco27").textContent = kpi0.value_formatted;
   el("s1PendingCount").textContent = pendN > 0 ? `${pendN} itens (${pendTot}/ano)` : "Nenhum item pendente";
 
-  // Screen 2 impact strip + banner
-  el("s2EconomyLabel").textContent = kpi0.label;
-  el("s2Economy27").textContent = kpi0.value_formatted;
-  el("s2EconomySub").textContent = kpi0.subtext;
+  // Screen 2 triage header (progress + confirmed + pending + discrete preview in CTA)
+  const allItems = state.inputs.ofx_items || [];
+  const contadorReviewed = allItems.filter(
+    (it) => it.decision_source === "contador" && it.status !== "conciliado_xml"
+  ).length;
+  const totalScope = pendN + contadorReviewed;
+  const pct = totalScope > 0 ? Math.round((contadorReviewed / totalScope) * 100) : 100;
+
+  el("s2ProgressText").textContent =
+    totalScope > 0 ? `${contadorReviewed} de ${totalScope} revisadas` : "Todos os itens classificados";
+  el("s2ProgressFill").style.width = `${pct}%`;
+
   el("ofxTotalDisplay").textContent = `${fmtBRL(ofxSum.eligible_total_annual)}/ano`;
   el("ofxCredit27Display").textContent = `${fmtBRL(ofxSum.credit_2027_annual)}/ano`;
-  el("s2PendingDisplay").textContent = `${pendN} ${pendN === 1 ? "item" : "itens"}`;
-  el("s2PendingPotential").textContent = pendN > 0 ? `${pendTot}/ano (até +${pendC27} em 27)` : "tudo classificado";
+  el("s2PendingPotentialVal").textContent = pendN > 0 ? `até +${pendC27}/ano` : "R$ 0";
+  el("s2PendingDisplay").textContent =
+    pendN > 0 ? `${pendN} ${pendN === 1 ? "item pendente" : "itens pendentes"}` : "tudo classificado";
+  el("s2PreviewHint").textContent = `Prévia: ${kpi0.value_formatted}`;
 
   const pendingBanner = el("pendingAlertBanner");
   if (pendingBanner) {
     if (pendN > 0) {
-      pendingBanner.classList.remove("hidden");
-      pendingBanner.innerHTML = `<strong>${pendN} itens pendentes (${pendTot}/ano) contam R$ 0 no relatório hoje.</strong> Confirmar com NF pode somar até <strong>+${pendC27}/ano</strong> em 2027.`;
+      pendingBanner.classList.add("has-pending");
+      pendingBanner.classList.remove("all-clear");
+      pendingBanner.textContent = `${pendN} pendentes (${pendTot}/ano) contam R$ 0 até você confirmar ou descartar.`;
     } else {
-      pendingBanner.classList.add("hidden");
-      pendingBanner.innerHTML = "";
+      pendingBanner.classList.remove("has-pending");
+      pendingBanner.classList.add("all-clear");
+      pendingBanner.textContent = "Nenhuma pendência em aberto — tudo revisado.";
     }
   }
 

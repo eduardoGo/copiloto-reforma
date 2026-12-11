@@ -264,6 +264,15 @@ class SavingsDecomposition(BaseModel):
     margin_gain_pct_2027: float
 
 
+class ReliabilityFactor(BaseModel):
+    code: Literal["ofx_pending", "icms_st"]
+    title: str
+    points_deducted: int
+    why_happens: str
+    how_to_improve: str
+    action_type: Literal["go_step2_pending", "check_excel_st"]
+
+
 class CalculatedDossier(BaseModel):
     layout_variant: Literal["simples_b2b", "presumido_real"]
     simples_eligible: bool
@@ -272,6 +281,7 @@ class CalculatedDossier(BaseModel):
     include_inss_in_table: bool
     reliability_score_pct: int
     reliability_note: str
+    reliability_factors: list[ReliabilityFactor] = Field(default_factory=list)
     recommended_regime_key: str
     recommended_regime_label: str
     kpis: list[KpiMetric]

@@ -329,12 +329,44 @@ button, .btn-primary, .btn-secondary, .btn-outline {
 .s3-grid > * { min-width: 0; max-width: 100%; }
 .panel-center { background: #cbd5e1; min-width: 0; max-width: 100%; }
 .preview-toolbar {
-  height: 40px; background: #fff; border-bottom: 1px solid var(--border); padding: 0 12px;
-  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-shrink: 0;
+  min-height: 40px; height: auto; background: #fff; border-bottom: 1px solid var(--border); padding: 6px 12px;
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; flex-shrink: 0;
 }
 .preview-left-tools { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .preview-meta { font-size: 11.5px; font-weight: 700; color: var(--primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.preview-actions { display: flex; gap: 6px; flex-shrink: 0; }
+.preview-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; flex-shrink: 0; }
+.cov-badge { font-weight: 700; border-width: 1px; max-width: 100%; }
+.cov-badge.amber { background: #fffbeb; border-color: #f59e0b; color: #92400e; }
+.cov-badge.amber:hover { background: #fef3c7; }
+.cov-badge.green { background: #ecfdf5; border-color: #6ee7b7; color: #065f46; }
+.cov-badge.green:hover { background: #d1fae5; }
+.coverage-drawer {
+  background: #fffbeb; border-bottom: 1px solid #fcd34d; padding: 10px 14px;
+  display: flex; flex-direction: column; gap: 8px; flex-shrink: 0;
+}
+.coverage-drawer.hidden { display: none; }
+.coverage-drawer-head {
+  display: flex; justify-content: space-between; align-items: flex-start; gap: 10px;
+}
+.coverage-drawer-head strong { font-size: 12px; color: #78350f; display: block; margin-bottom: 2px; }
+.coverage-drawer-head p { margin: 0; font-size: 11px; color: #92400e; line-height: 1.35; }
+.coverage-factors-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 8px; }
+.coverage-factor-card {
+  background: #fff; border: 1px solid #fde68a; border-radius: 8px; padding: 9px 10px;
+  display: flex; flex-direction: column; gap: 5px;
+}
+.coverage-factor-card.clean { border-color: #a7f3d0; background: #ecfdf5; color: #065f46; font-size: 11.5px; }
+.coverage-factor-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.coverage-factor-top strong { font-size: 11.5px; color: var(--primary); }
+.coverage-pts-pill {
+  background: #fef3c7; color: #92400e; border: 1px solid #f59e0b;
+  border-radius: 999px; font-size: 10px; font-weight: 800; padding: 1px 7px; white-space: nowrap;
+}
+.coverage-factor-copy { font-size: 11px; color: #334155; line-height: 1.38; margin: 0; }
+.coverage-factor-actions { display: flex; gap: 6px; margin-top: 2px; flex-wrap: wrap; }
+.btn-mini.primary-soft { background: #eff6ff; border-color: #93c5fd; color: #1d4ed8; font-weight: 700; }
+.btn-mini.primary-soft:hover { background: #dbeafe; }
+.coverage-drawer-footer { display: flex; justify-content: flex-end; align-items: center; gap: 8px; }
 .preview-stage {
   flex: 1; overflow: auto; display: flex; justify-content: center; align-items: flex-start; padding: 14px;
   min-width: 0; max-width: 100%;
@@ -466,6 +498,10 @@ button, .btn-primary, .btn-secondary, .btn-outline {
   .ofx-bank-raw { flex-wrap: wrap; }
   .preview-toolbar { height: auto; padding: 8px 10px; flex-wrap: wrap; gap: 6px; }
   .preview-left-tools { width: 100%; }
+  .preview-actions { width: 100%; flex-wrap: wrap; }
+  .cov-badge { white-space: normal; text-align: left; }
+  .coverage-drawer { padding: 10px; }
+  .coverage-factors-list { grid-template-columns: 1fr; }
   .preview-stage { padding: 8px; overflow-x: hidden; }
 }
 

@@ -294,8 +294,24 @@
               <span id="previewMeta" class="preview-meta">Visualização do Relatório (2 páginas A4)</span>
             </div>
             <div class="preview-actions">
+              <button type="button" class="btn-mini cov-badge amber" id="btnCoverageToggle" aria-expanded="false">
+                Cobertura dos arquivos: — · Como subir ▾
+              </button>
               <button type="button" class="btn-mini" id="btnZoomFit">Ajustar na tela</button>
               <button type="button" class="btn-mini" id="btnZoom100">Tamanho real (100%)</button>
+            </div>
+          </div>
+          <div id="coverageDrawer" class="coverage-drawer hidden">
+            <div class="coverage-drawer-head">
+              <div>
+                <strong>Os cálculos deste relatório estão exatos para os dados confirmados.</strong>
+                <p id="coverageDrawerSub">Entenda o que exige conferência fora dos arquivos e como aumentar esse percentual:</p>
+              </div>
+              <button type="button" class="btn-mini" id="btnCloseCoverage">Fechar ✕</button>
+            </div>
+            <div id="coverageFactorsList" class="coverage-factors-list"></div>
+            <div class="coverage-drawer-footer">
+              <button type="button" class="btn-mini" id="btnAskCoverageChat">Tirar dúvida no chat da IA</button>
             </div>
           </div>
           <div class="preview-stage" id="previewStage">

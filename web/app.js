@@ -489,7 +489,102 @@ function renderStateToControls(state) {
   el("chkBlockSt").checked = state.editorial.blocks.show_icms_st_guardrail;
 
   renderChatHistory(state.chat_history || []);
+  renderCoverageControls(state);
   reloadPreview();
+}
+
+function updateCoverageToggleLabel(open) {
+  const btn = el("btnCoverageToggle");
+  if (!btn || !currentState) return;
+  const score = currentState.calculated.reliability_score_pct;
+  const factors = currentState.calculated.reliability_factors || [];
+  const prefix = factors.length > 0 ? "⚠" : "●";
+  const cta = factors.length > 0 ? "Como subir" : "Detalhes";
+  const arrow = open ? "▴" : "▾";
+  btn.textContent = `${prefix} Cobertura dos arquivos: ${score}% · ${cta} ${arrow}`;
+  btn.classList.toggle("amber", factors.length > 0);
+  btn.classList.toggle("green", factors.length === 0);
+  btn.setAttribute("aria-expanded", open ? "true" : "false");
+}
+
+function setCoverageDrawerOpen(open) {
+  const drawer = el("coverageDrawer");
+  if (!drawer) return;
+  drawer.classList.toggle("hidden", !open);
+  updateCoverageToggleLabel(open);
+  if (currentStep === 3) {
+    requestAnimationFrame(() => applyPreviewScale());
+  }
+}
+
+function openPendingInStep2() {
+  setCoverageDrawerOpen(false);
+  currentOfxFilter = "pending";
+  document.querySelectorAll("#ofxFilterBar .filter-pill").forEach((b) => {
+    b.classList.toggle("active", b.dataset.filter === "pending");
+  });
+  if (currentState) renderOfxGroups(currentState);
+  goToStep(2);
+  if (window.innerWidth <= 900) {
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+}
+
+function renderCoverageControls(state) {
+  const drawer = el("coverageDrawer");
+  const list = el("coverageFactorsList");
+  const sub = el("coverageDrawerSub");
+  if (!drawer || !list) return;
+
+  const isOpen = !drawer.classList.contains("hidden");
+  updateCoverageToggleLabel(isOpen);
+
+  const factors = state.calculated.reliability_factors || [];
+  if (factors.length === 0) {
+    if (sub) {
+      sub.textContent = "Todos os documentos enviados foram lidos automaticamente sem pendências relevantes.";
+    }
+    list.innerHTML =
+      '<div class="coverage-factor-card clean"><strong>Cobertura consistente (sem descontos):</strong> não há lançamentos pendentes nem operações com ICMS-ST exigindo apuração manual fora dos arquivos.</div>';
+    return;
+  }
+
+  if (sub) {
+    sub.textContent = "Veja o que depende de conferência manual fora dos XMLs/extrato e como subir esse percentual:";
+  }
+
+  list.innerHTML = "";
+  for (const fac of factors) {
+    const card = document.createElement("div");
+    card.className = "coverage-factor-card";
+    const actionLabel =
+      fac.action_type === "go_step2_pending"
+        ? "Classificar pendentes na Etapa 2 →"
+        : "Baixar Excel (aba Excecoes_ST)";
+    const actionClass = fac.action_type === "go_step2_pending" ? "btn-mini primary-soft cov-action-btn" : "btn-mini cov-action-btn";
+    card.innerHTML = `
+      <div class="coverage-factor-top">
+        <strong>${esc(fac.title)}</strong>
+        <span class="coverage-pts-pill">-${Number(fac.points_deducted)} pts</span>
+      </div>
+      <p class="coverage-factor-copy"><strong>Por quê:</strong> ${esc(fac.why_happens)}</p>
+      <p class="coverage-factor-copy"><strong>Como subir:</strong> ${esc(fac.how_to_improve)}</p>
+      <div class="coverage-factor-actions">
+        <button type="button" class="${actionClass}" data-cov-action="${esc(fac.action_type)}">${actionLabel}</button>
+      </div>
+    `;
+    const btn = card.querySelector("[data-cov-action]");
+    if (btn) {
+      btn.addEventListener("click", () => {
+        if (fac.action_type === "go_step2_pending") {
+          openPendingInStep2();
+        } else if (currentState) {
+          downloadBlob(`/api/dossiers/${currentState.id}/export.xlsx`, "Auditoria_Reforma.xlsx");
+        }
+      });
+    }
+    list.appendChild(card);
+  }
 }
 
 function renderChatHistory(history) {
@@ -796,6 +891,23 @@ function bindEvents() {
   el("btnZoom100").addEventListener("click", () => {
     currentZoomMode = "100";
     applyPreviewScale();
+  });
+
+  el("btnCoverageToggle").addEventListener("click", () => {
+    const drawer = el("coverageDrawer");
+    if (!drawer) return;
+    setCoverageDrawerOpen(drawer.classList.contains("hidden"));
+  });
+  el("btnCloseCoverage").addEventListener("click", () => {
+    setCoverageDrawerOpen(false);
+  });
+  el("btnAskCoverageChat").addEventListener("click", () => {
+    const chatTabBtn = document.querySelector('[data-s3tab="chat"]');
+    if (chatTabBtn) chatTabBtn.click();
+    if (window.innerWidth <= 900) {
+      el("s3-tab-chat")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+    sendChatMessage("Como posso aumentar a cobertura automática dos arquivos deste relatório?");
   });
   window.addEventListener("resize", applyPreviewScale);
 

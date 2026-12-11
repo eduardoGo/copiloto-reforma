@@ -111,11 +111,17 @@ def test_api_public_samples_1clique_upload_manual_pdf_e_excel(client: TestClient
     assert state.calculated.ofx_summary.pending_credit_2027_annual > 0
     assert "Real + OFX" not in state.calculated.kpis[0].label
     assert "IRPJ/CSLL" in state.calculated.kpis[0].subtext
+    assert len(state.calculated.reliability_factors) == 2
+    assert {f.code for f in state.calculated.reliability_factors} == {"ofx_pending", "icms_st"}
 
     html_out = client.get(f"/api/dossiers/{state.id}/preview.html").text
     assert "0,0 mil" not in html_out
     assert "0,0k" not in html_out
     assert "Fora do cálculo por precaução" in html_out
+    assert "Cobertura Automática dos Arquivos" in html_out
+    assert "Os cálculos deste relatório estão exatos para os dados confirmados." in html_out
+    assert "Classificar Extrato" in html_out
+    assert "Excecoes_ST" in html_out
 
     # Confirmar 1 item pendente e descartar outro via API
     rev_items = [it for it in state.inputs.ofx_items if it.status == "revisao" and not it.active]

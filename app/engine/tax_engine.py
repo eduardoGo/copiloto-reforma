@@ -28,6 +28,7 @@ from app.models.dossie_state import (
     OfxSummary,
     RegimeRow,
     RegimeYearValue,
+    ReliabilityFactor,
     SavingsDecomposition,
     SplitPaymentAlert,
     SuppliersSummary,
@@ -643,17 +644,66 @@ def calculate_dossier(inputs: DossieInputs) -> CalculatedDossier:
         cbs_gross_annual=round(cbs_gross, 2),
     )
 
-    # 6. Confiabilidade dos Dados
+    # 6. Cobertura Automática / Confiabilidade dos Dados
     st_penalty = round(inputs.icms_st_sales_share * 100.0)
     review_penalty = min(10, ofx_summary.review_item_count * 2)
     base_score = 96 if inputs.icms_st_sales_share == 0 else 100
     reliability = max(50, min(98, base_score - st_penalty - review_penalty))
-    if inputs.icms_st_sales_share > 0:
-        rel_note = f"{st_penalty}% c/ histórico ICMS-ST"
-    elif ofx_summary.review_item_count > 0:
-        rel_note = f"{ofx_summary.review_item_count} itens p/ revisão"
-    else:
-        rel_note = ""
+
+    reliability_factors: list[ReliabilityFactor] = []
+    if review_penalty > 0 and ofx_summary.review_item_count > 0:
+        item_word = (
+            "despesa sem nota fiscal pendente"
+            if ofx_summary.review_item_count == 1
+            else "despesas sem nota fiscal pendentes"
+        )
+        reliability_factors.append(
+            ReliabilityFactor(
+                code="ofx_pending",
+                title=f"{ofx_summary.review_item_count} {item_word}",
+                points_deducted=review_penalty,
+                why_happens=(
+                    "O extrato bancário mostra apenas o nome curto da transferência (PIX/TED), "
+                    "sem o documento fiscal que comprova se é de fornecedor PJ."
+                ),
+                how_to_improve=(
+                    "Na Etapa 2 (Classificar Extrato), confirme quais dessas despesas têm NFS-e de PJ "
+                    "ou descarte as de PF/sem direito a crédito para recuperar esses pontos."
+                ),
+                action_type="go_step2_pending",
+            )
+        )
+
+    if st_penalty > 0:
+        st_ctx = f" ({inputs.icms_st_context_note})" if inputs.icms_st_context_note else ""
+        reliability_factors.append(
+            ReliabilityFactor(
+                code="icms_st",
+                title=f"{st_penalty}% das vendas com ICMS-ST",
+                points_deducted=st_penalty,
+                why_happens=(
+                    f"Nas notas de revenda com CST 60 ou CSOSN 500, o imposto foi recolhido antes na cadeia{st_ctx}; "
+                    "por isso os XMLs trazem ICMS-ST zerado e não mostram quanto há em estoque."
+                ),
+                how_to_improve=(
+                    "Faça o levantamento de estoque em 31/12/2026 e valide os itens isolados na aba "
+                    "Excecoes_ST da Planilha Excel anexa (Decreto 13.194/2026)."
+                ),
+                action_type="check_excel_st",
+            )
+        )
+
+    notes: list[str] = []
+    if st_penalty > 0:
+        notes.append(f"{st_penalty}% ICMS-ST")
+    if ofx_summary.review_item_count > 0:
+        pend_label = (
+            "1 item pendente"
+            if ofx_summary.review_item_count == 1
+            else f"{ofx_summary.review_item_count} itens pendentes"
+        )
+        notes.append(pend_label)
+    rel_note = " + ".join(notes) if notes else "Base completa"
 
     return CalculatedDossier(
         layout_variant=layout_variant,
@@ -663,6 +713,7 @@ def calculate_dossier(inputs: DossieInputs) -> CalculatedDossier:
         include_inss_in_table=include_inss,
         reliability_score_pct=reliability,
         reliability_note=rel_note,
+        reliability_factors=reliability_factors,
         recommended_regime_key=rec_key,
         recommended_regime_label=rec_label,
         kpis=kpis,
@@ -755,7 +806,7 @@ def generate_default_editorial(inputs: DossieInputs, calc: CalculatedDossier) ->
                 show_ofx_table=True,
                 show_b2b_pricing=(inputs.b2b_share_pct >= 20.0),
                 show_suppliers_and_split=False,
-                show_icms_st_guardrail=(inputs.icms_st_sales_share > 0 or len(inputs.icms_st_exceptions) > 0),
+                show_icms_st_guardrail=(inputs.icms_st_sales_share > 0 or len(inputs.icms_st_exceptions) > 0 or len(calc.reliability_factors) > 0),
             ),
         )
 
@@ -915,6 +966,6 @@ def generate_default_editorial(inputs: DossieInputs, calc: CalculatedDossier) ->
             show_ofx_table=True,
             show_b2b_pricing=False,
             show_suppliers_and_split=True,
-            show_icms_st_guardrail=(inputs.icms_st_sales_share > 0 or len(inputs.icms_st_exceptions) > 0),
+            show_icms_st_guardrail=(inputs.icms_st_sales_share > 0 or len(inputs.icms_st_exceptions) > 0 or len(calc.reliability_factors) > 0),
         ),
     )

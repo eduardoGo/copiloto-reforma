@@ -226,7 +226,7 @@ def render_dossier_html(state: DossieState) -> str:
     rel_badge_class = "badge-green" if calc.reliability_score_pct >= 93 else "badge-amber-green"
     rel_icon = "●" if calc.reliability_score_pct >= 93 else "⚠"
     rel_extra = f" ({_e(calc.reliability_note)})" if calc.reliability_note else ""
-    rel_badge = f'<span class="badge {rel_badge_class}">{rel_icon} Confiabilidade dos Dados: {calc.reliability_score_pct}%{rel_extra}</span>'
+    rel_badge = f'<span class="badge {rel_badge_class}">{rel_icon} Cobertura Automática dos Arquivos: {calc.reliability_score_pct}%{rel_extra}</span>'
 
     lgpd_badge = (
         '<span class="badge badge-lgpd">🔒 Anonimização ativa (LGPD)</span>'
@@ -540,14 +540,33 @@ def render_dossier_html(state: DossieState) -> str:
         )
         sec_num += 1
 
-    if ed.blocks.show_icms_st_guardrail and (inp.icms_st_sales_share > 0 or inp.icms_st_exceptions):
-        st_pct = f"{round(inp.icms_st_sales_share * 100)}%"
-        ctx = f" ({_e(inp.icms_st_context_note)})" if inp.icms_st_context_note else ""
+    if ed.blocks.show_icms_st_guardrail and (calc.reliability_factors or inp.icms_st_sales_share > 0 or inp.icms_st_exceptions):
+        factor_lines: list[str] = []
+        for fac in calc.reliability_factors:
+            if fac.code == "ofx_pending":
+                factor_lines.append(
+                    f'<li><strong>{_e(fac.title)} (-{fac.points_deducted} pts):</strong> '
+                    f'o extrato traz só o nome curto (PIX/TED). Na tela <em>Classificar Extrato</em>, confirme quais têm NFS-e de PJ para recuperar esses pontos.</li>'
+                )
+            else:
+                factor_lines.append(
+                    f'<li><strong>{_e(fac.title)} (-{fac.points_deducted} pts):</strong> '
+                    f'{_e(fac.why_happens)} Levante o estoque em 31/12/2026 e confira a aba <code class="tag">Excecoes_ST</code> do Excel (Decreto 13.194/2026).</li>'
+                )
+        if not factor_lines:
+            st_pct = f"{round(inp.icms_st_sales_share * 100)}%"
+            ctx = f" ({_e(inp.icms_st_context_note)})" if inp.icms_st_context_note else ""
+            factor_lines.append(
+                f'<li><strong>{st_pct} das vendas com histórico de ICMS-ST{ctx}:</strong> '
+                f'documentos isolados na aba <code class="tag">Excecoes_ST</code> do Excel para apuração de estoque em 31/12/2026 (Decreto 13.194/2026).</li>'
+            )
+        factors_html = "".join(factor_lines)
         page2_sections.append(
             f"""
-            <div class="section-title">{sec_num}. Guardrail de Transparência (Itens Sinalizados para Revisão Técnica)</div>
+            <div class="section-title">{sec_num}. O Que Falta Conferir Fora dos Arquivos (Cobertura Atual: {calc.reliability_score_pct}%)</div>
             <div class="guardrail-box">
-              <strong>Atenção — {st_pct} das vendas com histórico de ICMS-ST:</strong> Parte das operações analisadas envolve NCMs sujeitos à Substituição Tributária{ctx}. Como a transição do ICMS-ST exige apuração específica de estoque de abertura em 31/12/2026 e memória de cálculo por item (Decreto 13.194/2026), esses documentos foram isolados na aba <code class="tag">Excecoes_ST</code> da Planilha Excel anexa para conferência técnica do contador antes da decisão final.
+              <div class="guardrail-lead"><strong>Os cálculos deste relatório estão exatos para os dados confirmados.</strong> Para elevar a cobertura automática dos arquivos:</div>
+              <ul class="guardrail-list">{factors_html}</ul>
             </div>
             """
         )
@@ -743,8 +762,12 @@ def render_dossier_html(state: DossieState) -> str:
     .info-highlight {{ background: #FFFFFF; border: 1px solid var(--border); border-radius: 5px; padding: 5px 8px; font-size: 9.3px; font-weight: 700; color: var(--primary); line-height: 1.32; }}
     .info-card.indigo .info-highlight {{ border-color: #C7D2FE; color: #3730A3; }}
     .info-card.amber .info-highlight {{ border-color: #FCD34D; color: #B45309; }}
-    .guardrail-box {{ background: #FFFBEB; border: 1px solid #F59E0B; border-left: 4px solid #D97706; border-radius: 6px; padding: 8px 11px; margin-bottom: 10px; font-size: 9.5px; color: #78350F; line-height: 1.4; }}
+    .guardrail-box {{ background: #FFFBEB; border: 1px solid #F59E0B; border-left: 4px solid #D97706; border-radius: 6px; padding: 6.5px 10px; margin-bottom: 8px; font-size: 9px; color: #78350F; line-height: 1.32; }}
     .guardrail-box strong {{ color: #92400E; }}
+    .guardrail-lead {{ margin-bottom: 3px; }}
+    .guardrail-list {{ margin: 0; padding-left: 14px; }}
+    .guardrail-list li {{ margin-bottom: 2px; }}
+    .guardrail-list li:last-child {{ margin-bottom: 0; }}
     .steps-list {{ display: flex; flex-direction: column; gap: 6.5px; }}
     .step-item {{ display: flex; gap: 9px; align-items: flex-start; background: var(--bg-neutral); border: 1px solid var(--border); border-radius: 6px; padding: 6.5px 9px; }}
     .step-num {{ width: 20px; height: 20px; border-radius: 50%; background: var(--primary); color: #FFFFFF; font-size: 10px; font-weight: 800; display: flex; align-items: center; justify-content: center; flex-shrink: 0; margin-top: 1px; }}

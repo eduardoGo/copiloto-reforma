@@ -273,30 +273,35 @@ def _run_local_deterministic_copilot(user_message: str, state: DossieState) -> t
             updated,
         )
 
-    # 3b. Explicar Confiabilidade dos Dados (antes do filtro de ICMS-ST!)
-    if "confiab" in low or "score" in low or ("nota" in low and ("baixa" in low or "baixo" in low or "subir" in low)):
+    # 3b. Explicar Cobertura Automática dos Arquivos / Confiabilidade dos Dados (antes do filtro de ICMS-ST!)
+    if (
+        "cobertura" in low
+        or "confiab" in low
+        or "score" in low
+        or ("nota" in low and any(w in low for w in ("baixa", "baixo", "subir", "aumentar")))
+    ):
         st_pct = round(state.inputs.icms_st_sales_share * 100.0)
         pend_n = state.calculated.ofx_summary.review_item_count
         pend_pts = min(10, pend_n * 2)
         score = state.calculated.reliability_score_pct
         base = 96 if state.inputs.icms_st_sales_share == 0 else 100
         parts = [
-            f"**Por que a Confiabilidade dos Dados está em {score}%:**",
-            f"• A nota começa em **{base}%** e aplica redutores automáticos apenas onde há risco fiscal ou pendência:",
+            f"**Cobertura Automática dos Arquivos (Confiabilidade dos Dados): {score}%**",
+            "Isso **não é erro do sistema** — os cálculos do relatório estão exatos para os dados confirmados. "
+            f"A nota começa em **{base}%** e desconta apenas o que precisa de conferência humana fora dos arquivos enviados:",
         ]
-        if st_pct > 0:
-            parts.append(
-                f"  - **-{st_pct} pontos por ICMS-ST ({st_pct}% das vendas):** esses produtos tiveram imposto recolhido antes na cadeia "
-                f"(por isso notas de revenda com `CST 60` / `CSOSN 500` mostram `ST: R$ 0`) e exigirão levantamento de estoque em 31/12/2026."
-            )
         if pend_pts > 0:
             parts.append(
-                f"  - **-{pend_pts} pontos por {pend_n} despesas pendentes no extrato:** cada pendência tira 2 pontos (até 10). "
-                f"Classificá-las na etapa **Classificar Extrato** já faz a pontuação subir."
+                f"• **-{pend_pts} pontos por {pend_n} despesas pendentes no extrato:** o banco mostra apenas o nome curto da transferência (PIX/TED), sem a nota fiscal. "
+                "**Como recuperar:** clique em **Classificar Extrato** (Etapa 2) e confirme quais têm NFS-e de PJ ou descarte as de PF."
+            )
+        if st_pct > 0:
+            parts.append(
+                f"• **-{st_pct} pontos por ICMS-ST ({st_pct}% das vendas):** nas notas de revenda (`CST 60` / `CSOSN 500`), o imposto foi pago antes na cadeia, por isso aparece `ST: R$ 0` no XML. "
+                "**Como subir na prática:** levantar o estoque em 31/12/2026 e conferir os itens da aba `Excecoes_ST` no Excel."
             )
         if st_pct == 0 and pend_pts == 0:
-            parts.append("  - Não há pendências no extrato nem histórico de ICMS-ST reduzindo a pontuação atual.")
-        parts.append("\nOs itens de ICMS-ST ficam separados na aba `Excecoes_ST` do Excel para conferência técnica antes da decisão final.")
+            parts.append("• Não há despesas pendentes nem histórico de ICMS-ST reduzindo a pontuação atual.")
         return "\n".join(parts), ["consultar_excecoes_st", "consultar_auditoria_ofx"], False
 
     # 4. Consultar exceções ICMS-ST (fronteira de palavra evita falso positivo em "está", "imposto", "custo")

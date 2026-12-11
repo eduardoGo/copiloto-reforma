@@ -182,15 +182,26 @@ def test_copilot_todos_fluxos_tool_calling(client: TestClient):
     assert r8.json()["state_updated"] is False
     assert "motor" not in r8.json()["reply"]["content"].lower()
 
-    # 8. Pergunta sobre confiabilidade contendo "está" não dispara falso positivo de "st"
+    # 8. Pergunta sobre confiabilidade/cobertura contendo "está" não dispara falso positivo de "st"
     r_pub = client.post("/api/dossiers/from-public-samples").json()["state"]
     r9 = client.post(f"/api/dossiers/{r_pub['id']}/chat", json={"message": "Pq a confiabilidade está tão baixa?"})
     assert r9.status_code == 200
     reply_rel = r9.json()["reply"]["content"]
+    assert "Cobertura Automática dos Arquivos" in reply_rel
     assert "Confiabilidade dos Dados" in reply_rel
+    assert "não é erro do sistema" in reply_rel.lower()
     assert "ICMS-ST" in reply_rel
     assert "pendentes" in reply_rel
     assert not reply_rel.startswith("**Notas com ICMS-ST")
+
+    r10 = client.post(
+        f"/api/dossiers/{r_pub['id']}/chat",
+        json={"message": "Como posso aumentar a cobertura automática dos arquivos deste relatório?"},
+    )
+    assert r10.status_code == 200
+    reply_cov = r10.json()["reply"]["content"]
+    assert "não é erro do sistema" in reply_cov.lower()
+    assert "Classificar Extrato" in reply_cov
 
 
 def test_ativar_descartado_via_api_e_bloquear_conciliado_xml(client: TestClient):
@@ -341,5 +352,8 @@ def test_ui_sem_iframe_e_sem_jargao():
     assert "screen-3" in combined
     assert "pedir sugestão da ia" in combined
     assert "aplicar sugestão" in combined
+    assert "btncoveragetoggle" in combined
+    assert "coveragedrawer" in combined
+    assert "classificar pendentes na etapa 2" in combined
 
 

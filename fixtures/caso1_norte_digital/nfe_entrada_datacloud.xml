@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<nfeProc xmlns="http://www.portalfiscal.inf.br/nfe" versao="4.00">
+  <NFe>
+    <infNFe Id="NFe35260699111222000188550010000041231000412399" versao="4.00">
+      <ide>
+        <cUF>35</cUF>
+        <tpNF>1</tpNF>
+        <dhEmi>2026-06-07T10:15:00-03:00</dhEmi>
+      </ide>
+      <emit>
+        <CNPJ>99111222000188</CNPJ>
+        <xNome>DataCloud Infraestrutura Ltda</xNome>
+        <CRT>3</CRT>
+      </emit>
+      <dest>
+        <CNPJ>27451890000112</CNPJ>
+        <xNome>Norte Digital Ltda.</xNome>
+      </dest>
+      <det nItem="1">
+        <prod>
+          <cProd>SRV-CLOUD-01</cProd>
+          <xProd>Hospedagem Dedicada e Licencas Anuais</xProd>
+          <NCM>85176259</NCM>
+          <CFOP>5102</CFOP>
+          <vProd>24000.00</vProd>
+        </prod>
+        <imposto>
+          <ICMS>
+            <ICMS00>
+              <CST>00</CST>
+              <vICMS>4320.00</vICMS>
+            </ICMS00>
+          </ICMS>
+        </imposto>
+      </det>
+      <total>
+        <ICMSTot>
+          <vICMS>4320.00</vICMS>
+          <vST>0.00</vST>
+          <vNF>24000.00</vNF>
+        </ICMSTot>
+      </total>
+    </infNFe>
+  </NFe>
+</nfeProc>

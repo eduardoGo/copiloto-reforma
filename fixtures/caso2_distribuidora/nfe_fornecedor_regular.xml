@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<nfeProc xmlns="http://www.portalfiscal.inf.br/nfe" versao="4.00">
+  <NFe>
+    <infNFe Id="NFe41260688999000000110550010000081001000810022" versao="4.00">
+      <ide>
+        <cUF>41</cUF>
+        <tpNF>1</tpNF>
+        <dhEmi>2026-06-10T10:00:00-03:00</dhEmi>
+      </ide>
+      <emit>
+        <CNPJ>88999000000110</CNPJ>
+        <xNome>Industria Sul Eletro S.A.</xNome>
+        <CRT>3</CRT>
+      </emit>
+      <dest>
+        <CNPJ>18920340000155</CNPJ>
+        <xNome>Distribuidora Horizonte Ltda.</xNome>
+      </dest>
+      <det nItem="1">
+        <prod>
+          <cProd>MAT-REG-01</cProd>
+          <xProd>Lote Quadros Distribuicao Industrial</xProd>
+          <NCM>85371090</NCM>
+          <CFOP>5102</CFOP>
+          <vProd>442000.00</vProd>
+        </prod>
+        <imposto>
+          <ICMS>
+            <ICMS00>
+              <CST>00</CST>
+              <vICMS>79560.00</vICMS>
+            </ICMS00>
+          </ICMS>
+        </imposto>
+      </det>
+      <total>
+        <ICMSTot>
+          <vICMS>79560.00</vICMS>
+          <vST>0.00</vST>
+          <vNF>442000.00</vNF>
+        </ICMSTot>
+      </total>
+    </infNFe>
+  </NFe>
+</nfeProc>

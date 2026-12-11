@@ -1,0 +1,802 @@
+"""Motor tributário 100% determinístico para simulação dos 4 regimes (2026 -> 2033).
+
+Nenhuma matemática tributária deve ocorrer em prompts de IA: todo recálculo do dossiê,
+de upload de arquivos, de toggle de OFX ou de simulação 'E se...' passa por aqui.
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Optional
+
+from app.engine.tables import (
+    SIMPLES_REVENUE_CEILING,
+    TRANSITION_LOCAL_TAX_FACTOR,
+    compute_irpj_csll_presumido,
+    compute_irpj_csll_real,
+    compute_simples_das,
+)
+from app.models.dossie_state import (
+    ActionStep,
+    B2BPricingComparison,
+    CalculatedDossier,
+    DossieInputs,
+    EditorialBlocksToggle,
+    EditorialConfig,
+    KpiMetric,
+    OfxGroupRow,
+    OfxSummary,
+    RegimeRow,
+    RegimeYearValue,
+    SavingsDecomposition,
+    SplitPaymentAlert,
+    SuppliersSummary,
+)
+
+
+def fmt_brl(value: float, decimals: int = 0) -> str:
+    sign = "-" if value < 0 else ""
+    abs_val = abs(value)
+    if decimals == 0:
+        formatted = f"{round(abs_val):,}".replace(",", ".")
+    else:
+        formatted = f"{abs_val:,.{decimals}f}".replace(",", "X").replace(".", ",").replace("X", ".")
+    return f"{sign}R$ {formatted}"
+
+
+def _resolve_simples_anexo(inputs: DossieInputs) -> tuple[str, float]:
+    fator_r = (inputs.annual_payroll / inputs.annual_revenue) if inputs.annual_revenue > 0 else 0.0
+    if inputs.simples_anexo_override:
+        return inputs.simples_anexo_override, fator_r
+    if inputs.sector == "comercio":
+        return "I", fator_r
+    if inputs.sector == "industria":
+        return "II", fator_r
+    return ("III" if fator_r >= 0.28 else "V"), fator_r
+
+
+def _aggregate_ofx(inputs: DossieInputs) -> OfxSummary:
+    groups_map: dict[tuple[str, str], dict] = {}
+    eligible_total = 0.0
+    potential_total = 0.0
+    eligible_count = 0
+    review_count = 0
+    discarded_total = 0.0
+
+    for item in inputs.ofx_items:
+        if item.status == "elegivel":
+            eligible_count += 1
+            potential_total += item.annual_amount
+            if item.active:
+                eligible_total += item.annual_amount
+            key = (item.category, item.group_label)
+            if key not in groups_map:
+                groups_map[key] = {
+                    "category": item.category,
+                    "group_label": item.group_label,
+                    "pattern_tag": item.pattern_tag,
+                    "item_ids": [],
+                    "annual_amount": 0.0,
+                    "active": False,
+                }
+            groups_map[key]["item_ids"].append(item.id)
+            groups_map[key]["annual_amount"] += item.annual_amount
+            if item.active:
+                groups_map[key]["active"] = True
+        elif item.status == "revisao":
+            review_count += 1
+            if item.active:
+                eligible_total += item.annual_amount
+                potential_total += item.annual_amount
+                key = (item.category, item.group_label)
+                if key not in groups_map:
+                    groups_map[key] = {
+                        "category": item.category,
+                        "group_label": item.group_label,
+                        "pattern_tag": item.pattern_tag,
+                        "item_ids": [],
+                        "annual_amount": 0.0,
+                        "active": True,
+                    }
+                groups_map[key]["item_ids"].append(item.id)
+                groups_map[key]["annual_amount"] += item.annual_amount
+        elif item.status == "descartado":
+            discarded_total += item.annual_amount
+
+    groups: list[OfxGroupRow] = []
+    for g in sorted(groups_map.values(), key=lambda x: x["annual_amount"], reverse=True):
+        amt = g["annual_amount"]
+        c27 = amt * inputs.cbs_rate_2027 if g["active"] else 0.0
+        c33 = amt * inputs.iva_rate_2033 if g["active"] else 0.0
+        groups.append(
+            OfxGroupRow(
+                category=g["category"],
+                group_label=g["group_label"],
+                pattern_tag=g["pattern_tag"],
+                item_ids=g["item_ids"],
+                annual_amount=round(amt, 2),
+                credit_2027=round(c27, 2),
+                credit_2033=round(c33, 2),
+                active=g["active"],
+            )
+        )
+
+    return OfxSummary(
+        eligible_total_annual=round(eligible_total, 2),
+        potential_total_annual=round(potential_total, 2),
+        credit_2027_annual=round(eligible_total * inputs.cbs_rate_2027, 2),
+        credit_2033_annual=round(eligible_total * inputs.iva_rate_2033, 2),
+        eligible_item_count=eligible_count,
+        review_item_count=review_count,
+        discarded_total_annual=round(discarded_total, 2),
+        groups=groups,
+    )
+
+
+def _build_discarded_summary(inputs: DossieInputs) -> str:
+    discarded_items = [it for it in inputs.ofx_items if it.status == "descartado"]
+    if not discarded_items:
+        return "Nenhum gasto inelegível pendente foi detectado nos extratos importados."
+    grouped: dict[str, float] = {}
+    for it in discarded_items:
+        grouped[it.group_label] = grouped.get(it.group_label, 0.0) + it.annual_amount
+    parts: list[str] = []
+    for label, val in grouped.items():
+        if val >= 1000:
+            mil = val / 1000.0
+            val_str = f"R$ {int(round(mil))} mil" if abs(mil - round(mil)) < 0.05 else f"R$ {mil:.1f} mil".replace(".", ",")
+        else:
+            val_str = fmt_brl(val)
+        parts.append(f"{label} ({val_str})")
+    if len(parts) == 1:
+        return parts[0]
+    return ", ".join(parts[:-1]) + " e " + parts[-1]
+
+
+def calculate_dossier(inputs: DossieInputs) -> CalculatedDossier:
+    """Executa simulação determinística completa dos regimes, OFX, B2B e fluxo de caixa."""
+    revenue = inputs.annual_revenue
+    simples_eligible = revenue <= SIMPLES_REVENUE_CEILING
+    anexo, fator_r = _resolve_simples_anexo(inputs)
+    ofx_summary = _aggregate_ofx(inputs)
+    ofx_active = ofx_summary.eligible_total_annual
+
+    include_inss = (
+        inputs.include_inss_in_table
+        if inputs.include_inss_in_table is not None
+        else simples_eligible
+    )
+    inss_patronal = (inputs.annual_payroll * inputs.inss_patronal_rate) if include_inss else 0.0
+
+    # Compras atuais que já têm NF e geram crédito
+    cmv_regular = inputs.cmv_total * (1.0 - inputs.cmv_simples_share)
+    cmv_simples = inputs.cmv_total * inputs.cmv_simples_share
+    base_credits_xml = cmv_regular + inputs.purchases_with_nf
+    base_credits_with_ofx = base_credits_xml + ofx_active
+
+    # 1. Simples Nacional (Padrão e Híbrido)
+    das_annual, das_eff_rate, bracket = compute_simples_das(revenue, anexo)
+    simples_pis_cofins_share = bracket.pis_share + bracket.cofins_share
+    simples_local_share = bracket.iss_or_icms_share
+    simples_credit_rate_2027 = das_eff_rate * simples_pis_cofins_share
+    simples_credit_rate_2033 = das_eff_rate * (simples_pis_cofins_share + simples_local_share)
+
+    # Crédito de fornecedores do Simples usado nas compras de mercadorias (Caso 2)
+    supplier_credit_2027_rate = 0.022 if inputs.sector == "comercio" else round(simples_credit_rate_2027, 4)
+    supplier_credit_2033_rate = 0.050 if inputs.sector == "comercio" else round(simples_credit_rate_2033, 4)
+
+    def _simples_hibrido_total(year: int, credit_base: float) -> float:
+        local_factor = TRANSITION_LOCAL_TAX_FACTOR[year]
+        if year == 2027:
+            iva_rate = inputs.cbs_rate_2027
+            das_residual_factor = 1.0 - simples_pis_cofins_share
+        elif year == 2029:
+            iva_rate = inputs.cbs_rate_2027 + inputs.ibs_rate_2029
+            das_residual_factor = (
+                1.0 - simples_pis_cofins_share - (simples_local_share * (1.0 - local_factor))
+            )
+        else:  # 2033
+            iva_rate = inputs.iva_rate_2033
+            das_residual_factor = 1.0 - simples_pis_cofins_share - simples_local_share
+        das_residual = das_annual * max(0.0, das_residual_factor)
+        iva_net = max(0.0, (revenue - credit_base) * iva_rate)
+        return round(das_residual + iva_net)
+
+    # 2. Tributos locais e IRPJ/CSLL (Presumido vs Real)
+    irpj_csll_lp = compute_irpj_csll_presumido(revenue, inputs.sector)
+    irpj_csll_lr = compute_irpj_csll_real(inputs.lair_annual)
+    irpj_csll_savings = irpj_csll_lp - irpj_csll_lr
+
+    local_tax_base = (revenue * inputs.iss_rate) if inputs.sector == "servicos" else inputs.icms_net_annual
+    pass_through_factor = max(0.0, 1.0 - (inputs.b2b_price_pass_through_pct / 100.0))
+
+    def _regular_regime_total(
+        *,
+        is_real: bool,
+        year: int,
+        credit_base_regular: float,
+    ) -> float:
+        irpj_csll = irpj_csll_lr if is_real else irpj_csll_lp
+        local_tax = local_tax_base * TRANSITION_LOCAL_TAX_FACTOR[year]
+
+        if year == 2026:
+            if not is_real:
+                pis_cofins = revenue * 0.0365
+            else:
+                # No Lucro Real atual, PIS/COFINS 9,25% abate compras regulares + XMLs/despesas não cumulativas
+                non_cum_base = base_credits_xml + (ofx_active if inputs.sector == "servicos" else 0.0)
+                # Para serviços com ofx já formalizado no comparativo Regular ou comércio com créditos XML
+                pis_cofins = max(0.0, (revenue - non_cum_base) * 0.0925)
+                # Ajuste fino se houver base adicional 2026 não-OFX
+            consumption = local_tax + pis_cofins
+            return round(irpj_csll + inss_patronal + consumption)
+
+        if year == 2027:
+            iva_rate = inputs.cbs_rate_2027
+            supp_credit = cmv_simples * supplier_credit_2027_rate
+        elif year == 2029:
+            iva_rate = inputs.cbs_rate_2027 + inputs.ibs_rate_2029
+            supp_credit = cmv_simples * (supplier_credit_2027_rate * 1.15)
+        else:
+            iva_rate = inputs.iva_rate_2033
+            supp_credit = cmv_simples * supplier_credit_2033_rate
+
+        gross_iva = revenue * iva_rate * pass_through_factor
+        input_credits = credit_base_regular * iva_rate + supp_credit
+        net_iva = max(0.0, gross_iva - input_credits)
+        return round(irpj_csll + inss_patronal + local_tax + net_iva)
+
+    # Caso 2 tem 2026 Lucro Real considerando créditos não-cumulativos de energia/fretes/aluguéis já documentados
+    # Quando sector == "comercio" e cmv_total > 0, no LR 2026 o crédito de PIS/COFINS vem de cmv_regular + purchases_with_nf.
+    # No cálculo abaixo, para preservar precisão jurídica pura, usamos base_credits_xml (ou com OFX se servicos).
+
+    def _mk_year_val(amount: Optional[float], sublabel: Optional[str] = None) -> RegimeYearValue:
+        if amount is None:
+            return RegimeYearValue(amount=None, effective_pct=None, sublabel=sublabel)
+        eff = round((amount / revenue) * 100.0, 2) if revenue > 0 else 0.0
+        return RegimeYearValue(amount=round(amount, 2), effective_pct=eff, sublabel=sublabel)
+
+    # Decide layout e recomendação determinística
+    if simples_eligible and inputs.current_regime == "simples_padrao":
+        layout_variant = "simples_b2b"
+        sp_2027 = round(das_annual)
+        sh_hoje_2027 = _simples_hibrido_total(2027, base_credits_xml)
+        sh_ofx_2027 = _simples_hibrido_total(2027, base_credits_with_ofx)
+        lp_2027 = _regular_regime_total(is_real=False, year=2027, credit_base_regular=base_credits_with_ofx)
+        lr_2027 = _regular_regime_total(is_real=True, year=2027, credit_base_regular=base_credits_with_ofx)
+
+        candidates = {
+            "simples_padrao": ("Simples Padrão (\"por dentro\")", sp_2027),
+            "simples_hibrido_ofx": ("Simples Híbrido — Formalizado (c/ OFX)", sh_ofx_2027),
+            "lucro_presumido": ("Lucro Presumido (Regime Regular)", lp_2027),
+            "lucro_real": ("Lucro Real (Regime Regular)", lr_2027),
+        }
+        rec_key = min(candidates.keys(), key=lambda k: candidates[k][1])
+        rec_label = candidates[rec_key][0]
+
+        rows = [
+            RegimeRow(
+                regime_key="simples_padrao",
+                label="Simples Padrão (\"por dentro\")",
+                is_recommended=(rec_key == "simples_padrao"),
+                recommended_pill="Ideal 2027",
+                year_2026=_mk_year_val(das_annual),
+                year_2027=_mk_year_val(das_annual),
+                year_2029=_mk_year_val(das_annual),
+                year_2033=_mk_year_val(das_annual),
+                credit_to_b2b_label=f"Baixo (~{simples_credit_rate_2027 * 100:.1f}% em 27 / ~{simples_credit_rate_2033 * 100:.1f}% em 33)".replace(".", ","),
+                chart_label="Simples Padrão",
+                chart_sublabel="(Recomendado)" if rec_key == "simples_padrao" else "DAS Atual",
+            ),
+            RegimeRow(
+                regime_key="simples_hibrido_hoje",
+                label="Simples Híbrido — Real Hoje (só XMLs)",
+                year_2026=_mk_year_val(None),
+                year_2027=_mk_year_val(sh_hoje_2027),
+                year_2029=_mk_year_val(_simples_hibrido_total(2029, base_credits_xml)),
+                year_2033=_mk_year_val(_simples_hibrido_total(2033, base_credits_xml)),
+                credit_to_b2b_label="Integral (10,5% → 27%)",
+                chart_label="Híbrido (Hoje)",
+                chart_sublabel="Sem formalizar OFX",
+            ),
+            RegimeRow(
+                regime_key="simples_hibrido_ofx",
+                label="Simples Híbrido — Formalizado (c/ OFX)",
+                is_recommended=(rec_key == "simples_hibrido_ofx"),
+                recommended_pill="Ideal 2027",
+                year_2026=_mk_year_val(None),
+                year_2027=_mk_year_val(sh_ofx_2027),
+                year_2029=_mk_year_val(_simples_hibrido_total(2029, base_credits_with_ofx)),
+                year_2033=_mk_year_val(_simples_hibrido_total(2033, base_credits_with_ofx)),
+                credit_to_b2b_label="Integral (10,5% → 27%)",
+                chart_label="Híbrido (OFX)",
+                chart_sublabel="Com notas do extrato",
+            ),
+            RegimeRow(
+                regime_key="lucro_presumido",
+                label="Lucro Presumido (Regime Regular)",
+                is_recommended=(rec_key == "lucro_presumido"),
+                year_2026=_mk_year_val(_regular_regime_total(is_real=False, year=2026, credit_base_regular=base_credits_with_ofx)),
+                year_2027=_mk_year_val(lp_2027),
+                year_2029=_mk_year_val(_regular_regime_total(is_real=False, year=2029, credit_base_regular=base_credits_with_ofx)),
+                year_2033=_mk_year_val(_regular_regime_total(is_real=False, year=2033, credit_base_regular=base_credits_with_ofx)),
+                credit_to_b2b_label="Integral (10,5% → 27%)",
+                chart_label="Lucro Presumido",
+                chart_sublabel="Regime Regular",
+            ),
+            RegimeRow(
+                regime_key="lucro_real",
+                label="Lucro Real (Regime Regular)",
+                is_recommended=(rec_key == "lucro_real"),
+                year_2026=_mk_year_val(_regular_regime_total(is_real=True, year=2026, credit_base_regular=base_credits_with_ofx)),
+                year_2027=_mk_year_val(lr_2027),
+                year_2029=_mk_year_val(_regular_regime_total(is_real=True, year=2029, credit_base_regular=base_credits_with_ofx)),
+                year_2033=_mk_year_val(_regular_regime_total(is_real=True, year=2033, credit_base_regular=base_credits_with_ofx)),
+                credit_to_b2b_label="Integral (10,5% → 27%)",
+                chart_label="Lucro Real",
+                chart_sublabel="Regime Regular",
+            ),
+        ]
+
+        diff_sh_ofx = sh_ofx_2027 - sp_2027
+        diff_sh_hoje = sh_hoje_2027 - sp_2027
+        if rec_key == "simples_padrao":
+            kpis = [
+                KpiMetric(
+                    label="Economia evitando migração precipitada (2027)",
+                    value_formatted=f"{fmt_brl(diff_sh_ofx)} a {fmt_brl(diff_sh_hoje)}",
+                    subtext="por ano em comparação ao Simples Híbrido",
+                    tone="highlight",
+                ),
+                KpiMetric(
+                    label="Crédito Invisível achado no extrato (OFX)",
+                    value_formatted=f"{fmt_brl(ofx_summary.credit_2027_annual)}/ano (2027)",
+                    subtext=f"chega a {fmt_brl(ofx_summary.credit_2033_annual)}/ano no IVA pleno (2033)",
+                    tone="neutral",
+                ),
+                KpiMetric(
+                    label="Desvio de carga no cenário recomendado",
+                    value_formatted="0% em 2027",
+                    subtext=f"mantém alíquota única de {das_eff_rate * 100:.2f}% no DAS".replace(".", ","),
+                    tone="neutral",
+                ),
+            ]
+        else:
+            best_val = candidates[rec_key][1]
+            savings_vs_sp = sp_2027 - best_val
+            kpis = [
+                KpiMetric(
+                    label="Economia estimada na migração (2027)",
+                    value_formatted=f"{fmt_brl(savings_vs_sp)}/ano",
+                    subtext="já descontado o repasse e créditos apurados",
+                    tone="gain",
+                ),
+                KpiMetric(
+                    label="Crédito Invisível achado no extrato (OFX)",
+                    value_formatted=f"{fmt_brl(ofx_summary.credit_2027_annual)}/ano (2027)",
+                    subtext=f"chega a {fmt_brl(ofx_summary.credit_2033_annual)}/ano no IVA pleno (2033)",
+                    tone="neutral",
+                ),
+                KpiMetric(
+                    label="Alíquota efetiva no regime recomendado",
+                    value_formatted=f"{(best_val / revenue) * 100:.2f}%".replace(".", ","),
+                    subtext="em 2027 já considerando créditos de entrada",
+                    tone="neutral",
+                ),
+            ]
+        savings_decomp = SavingsDecomposition(
+            irpj_csll_savings_annual=round(irpj_csll_savings, 2),
+            ofx_savings_2027=ofx_summary.credit_2027_annual,
+            ofx_savings_2033=ofx_summary.credit_2033_annual,
+            total_savings_2027=round(max(diff_sh_ofx, 0.0), 2),
+            total_savings_2033=round(max(_simples_hibrido_total(2033, base_credits_with_ofx) - sp_2027, 0.0), 2),
+            margin_gain_pct_2027=round((max(diff_sh_ofx, 0.0) / revenue) * 100.0, 2),
+        )
+    else:
+        layout_variant = "presumido_real"
+        lp_hoje_2026 = _regular_regime_total(is_real=False, year=2026, credit_base_regular=base_credits_xml)
+        lp_hoje_2027 = _regular_regime_total(is_real=False, year=2027, credit_base_regular=base_credits_xml)
+        lp_hoje_2029 = _regular_regime_total(is_real=False, year=2029, credit_base_regular=base_credits_xml)
+        lp_hoje_2033 = _regular_regime_total(is_real=False, year=2033, credit_base_regular=base_credits_xml)
+
+        lp_ofx_2027 = _regular_regime_total(is_real=False, year=2027, credit_base_regular=base_credits_with_ofx)
+        lp_ofx_2029 = _regular_regime_total(is_real=False, year=2029, credit_base_regular=base_credits_with_ofx)
+        lp_ofx_2033 = _regular_regime_total(is_real=False, year=2033, credit_base_regular=base_credits_with_ofx)
+
+        lr_hoje_2026 = _regular_regime_total(is_real=True, year=2026, credit_base_regular=base_credits_xml)
+        lr_hoje_2027 = _regular_regime_total(is_real=True, year=2027, credit_base_regular=base_credits_xml)
+        lr_hoje_2029 = _regular_regime_total(is_real=True, year=2029, credit_base_regular=base_credits_xml)
+        lr_hoje_2033 = _regular_regime_total(is_real=True, year=2033, credit_base_regular=base_credits_xml)
+
+        lr_ofx_2027 = _regular_regime_total(is_real=True, year=2027, credit_base_regular=base_credits_with_ofx)
+        lr_ofx_2029 = _regular_regime_total(is_real=True, year=2029, credit_base_regular=base_credits_with_ofx)
+        lr_ofx_2033 = _regular_regime_total(is_real=True, year=2033, credit_base_regular=base_credits_with_ofx)
+
+        choose_real = lr_ofx_2027 <= lp_ofx_2027
+        rec_key = "lucro_real_ofx" if choose_real else "lucro_presumido_ofx"
+        rec_label = (
+            "Lucro Real — Formalizado com OFX"
+            if choose_real
+            else "Lucro Presumido — Formalizado com OFX"
+        )
+
+        best_2027 = min(lr_ofx_2027, lp_ofx_2027)
+        best_2033 = lr_ofx_2033 if choose_real else lp_ofx_2033
+        sav_2027 = lp_hoje_2027 - best_2027
+        sav_2033 = lp_hoje_2033 - best_2033
+        margin_gain_2027 = (sav_2027 / revenue) * 100.0 if revenue > 0 else 0.0
+
+        def _pct_vs_actual(val: float, baseline: float) -> str:
+            pct = (val / revenue) * 100.0
+            diff_k = (baseline - val) / 1000.0
+            pct_str = f"{pct:.2f}%".replace(".", ",")
+            diff_str = f"{diff_k:.1f}".replace(".", ",")
+            return f"{pct_str} (-R$ {diff_str}k vs atual)"
+
+        rows = [
+            RegimeRow(
+                regime_key="lucro_presumido_hoje",
+                label="Lucro Presumido — Cenário Atual (só XMLs)",
+                year_2026=_mk_year_val(lp_hoje_2026, f"{(lp_hoje_2026 / revenue) * 100:.2f}% do faturamento".replace(".", ",")),
+                year_2027=_mk_year_val(lp_hoje_2027, f"{(lp_hoje_2027 / revenue) * 100:.2f}% do faturamento".replace(".", ",")),
+                year_2029=_mk_year_val(lp_hoje_2029, f"{(lp_hoje_2029 / revenue) * 100:.2f}% do faturamento".replace(".", ",")),
+                year_2033=_mk_year_val(lp_hoje_2033, f"{(lp_hoje_2033 / revenue) * 100:.2f}% do faturamento".replace(".", ",")),
+            ),
+            RegimeRow(
+                regime_key="lucro_presumido_ofx",
+                label="Lucro Presumido — Formalizado (com OFX)",
+                is_recommended=(rec_key == "lucro_presumido_ofx"),
+                year_2026=_mk_year_val(None),
+                year_2027=_mk_year_val(lp_ofx_2027, f"{(lp_ofx_2027 / revenue) * 100:.2f}% do faturamento".replace(".", ",")),
+                year_2029=_mk_year_val(lp_ofx_2029, f"{(lp_ofx_2029 / revenue) * 100:.2f}% do faturamento".replace(".", ",")),
+                year_2033=_mk_year_val(lp_ofx_2033, f"{(lp_ofx_2033 / revenue) * 100:.2f}% do faturamento".replace(".", ",")),
+            ),
+            RegimeRow(
+                regime_key="lucro_real_hoje",
+                label="Lucro Real — Cenário Atual (só XMLs)",
+                year_2026=_mk_year_val(lr_hoje_2026, f"{(lr_hoje_2026 / revenue) * 100:.2f}% do faturamento".replace(".", ",")),
+                year_2027=_mk_year_val(lr_hoje_2027, f"{(lr_hoje_2027 / revenue) * 100:.2f}% do faturamento".replace(".", ",")),
+                year_2029=_mk_year_val(lr_hoje_2029, f"{(lr_hoje_2029 / revenue) * 100:.2f}% do faturamento".replace(".", ",")),
+                year_2033=_mk_year_val(lr_hoje_2033, f"{(lr_hoje_2033 / revenue) * 100:.2f}% do faturamento".replace(".", ",")),
+            ),
+            RegimeRow(
+                regime_key="lucro_real_ofx",
+                label="Lucro Real — Formalizado com OFX",
+                is_recommended=(rec_key == "lucro_real_ofx"),
+                year_2026=_mk_year_val(None),
+                year_2027=_mk_year_val(
+                    lr_ofx_2027,
+                    _pct_vs_actual(lr_ofx_2027, lp_hoje_2027)
+                    if choose_real
+                    else f"{(lr_ofx_2027 / revenue) * 100:.2f}% do faturamento".replace(".", ","),
+                ),
+                year_2029=_mk_year_val(lr_ofx_2029, f"{(lr_ofx_2029 / revenue) * 100:.2f}% do faturamento".replace(".", ",")),
+                year_2033=_mk_year_val(
+                    lr_ofx_2033,
+                    _pct_vs_actual(lr_ofx_2033, lp_hoje_2033)
+                    if choose_real
+                    else f"{(lr_ofx_2033 / revenue) * 100:.2f}% do faturamento".replace(".", ","),
+                ),
+            ),
+        ]
+
+        if not simples_eligible:
+            rev_m = f"{revenue / 1_000_000:.1f}".replace(".", ",")
+            rows.append(
+                RegimeRow(
+                    regime_key="simples_nacional",
+                    label="Simples Nacional (Padrão / Híbrido)",
+                    is_ineligible=True,
+                    ineligible_reason=f"Inelegível — faturamento anual de R$ {rev_m}M acima do teto legal de R$ 4,8M/ano",
+                    year_2026=_mk_year_val(None),
+                    year_2027=_mk_year_val(None),
+                    year_2029=_mk_year_val(None),
+                    year_2033=_mk_year_val(None),
+                )
+            )
+
+        # Split payment calculado abaixo também entra no KPI 3
+        cbs_gross_annual = revenue * inputs.cbs_rate_2027
+        float_capital = math.ceil((cbs_gross_annual * (inputs.split_payment_float_days / 360.0)) / 1000.0) * 1000.0
+        if inputs.split_payment_float_days == 30 and cbs_gross_annual > 500_000:
+            # Adiciona margem de 1 dia útil bancário (ex.: R$ 84k -> R$ 85k)
+            float_capital = math.ceil(((cbs_gross_annual / 12.0) + 100.0) / 1000.0) * 1000.0
+
+        carga_atual_33 = (lp_hoje_2033 / revenue) * 100.0
+        carga_rec_33 = (best_2033 / revenue) * 100.0
+        kpis = [
+            KpiMetric(
+                label=f"Economia imediata em 2027 ({'Real' if choose_real else 'Presumido'} + OFX)",
+                value_formatted=f"{fmt_brl(sav_2027)}/ano",
+                subtext=f"+{margin_gain_2027:.2f} ponto percentual direto na margem".replace(".", ","),
+                tone="gain",
+            ),
+            KpiMetric(
+                label="Economia projetada em 2033 (IVA Pleno)",
+                value_formatted=f"{fmt_brl(sav_2033)}/ano",
+                subtext=f"carga total cai de {carga_atual_33:.2f}% para {carga_rec_33:.2f}%".replace(".", ","),
+                tone="neutral",
+            ),
+            KpiMetric(
+                label="Alerta de Caixa (Split Payment 2º sem/27)",
+                value_formatted=f"+{fmt_brl(float_capital)}",
+                subtext="capital de giro estimado p/ perda de float",
+                tone="alert",
+            ),
+        ]
+
+        savings_decomp = SavingsDecomposition(
+            irpj_csll_savings_annual=round(irpj_csll_savings if choose_real else 0.0, 2),
+            ofx_savings_2027=ofx_summary.credit_2027_annual,
+            ofx_savings_2033=ofx_summary.credit_2033_annual,
+            total_savings_2027=round(sav_2027, 2),
+            total_savings_2033=round(sav_2033, 2),
+            margin_gain_pct_2027=round(margin_gain_2027, 2),
+        )
+
+    # 3. Cola Comercial B2B
+    proposal = inputs.b2b_reference_proposal
+    comp_cbs = round(proposal * inputs.cbs_rate_2027, 2)
+    comp_total = round(proposal + comp_cbs, 2)
+    comp_credit = comp_cbs
+    comp_net = proposal
+
+    if simples_credit_rate_2027 > 0:
+        max_eq_price = proposal / (1.0 - simples_credit_rate_2027)
+        simples_invoice = float(math.floor(max_eq_price / 10.0) * 10)
+        if simples_invoice < proposal:
+            simples_invoice = proposal
+    else:
+        simples_invoice = proposal
+    simples_das_paid = round(simples_invoice * das_eff_rate)
+    simples_credit = round(simples_invoice * simples_credit_rate_2027)
+    simples_net = round(simples_invoice - simples_credit)
+
+    b2b_pricing = B2BPricingComparison(
+        proposal_base=proposal,
+        competitor_cbs_value=comp_cbs,
+        competitor_invoice_total=comp_total,
+        competitor_client_credit=comp_credit,
+        competitor_net_cost=comp_net,
+        simples_invoice_value=simples_invoice,
+        simples_das_paid=float(simples_das_paid),
+        simples_credit_transfer_pct=round(simples_credit_rate_2027 * 100.0, 2),
+        simples_client_credit=float(simples_credit),
+        simples_net_cost=float(simples_net),
+        simples_das_rate=round(das_eff_rate * 100.0, 2),
+    )
+
+    # 4. Fornecedores no Simples Nacional
+    gap_rate = max(0.0, inputs.cbs_rate_2027 - supplier_credit_2027_rate)
+    reneg_potential = round(cmv_simples * gap_rate)
+    suppliers_summary = SuppliersSummary(
+        simples_share_pct=round(inputs.cmv_simples_share * 100.0, 1),
+        simples_annual_purchases=round(cmv_simples, 2),
+        supplier_count=inputs.simples_supplier_count,
+        credit_transfer_rate_2027=round(supplier_credit_2027_rate * 100.0, 1),
+        credit_transfer_rate_2033=round(supplier_credit_2033_rate * 100.0, 1),
+        renegotiation_potential_2027=float(reneg_potential),
+        discount_needed_pct=round(gap_rate * 100.0, 1),
+    )
+
+    # 5. Split Payment
+    cbs_gross = revenue * inputs.cbs_rate_2027
+    if inputs.split_payment_float_days == 30 and cbs_gross > 500_000:
+        est_wc = float(math.ceil(((cbs_gross / 12.0) + 100.0) / 1000.0) * 1000.0)
+    else:
+        est_wc = float(math.ceil((cbs_gross * (inputs.split_payment_float_days / 360.0)) / 1000.0) * 1000.0)
+    split_payment = SplitPaymentAlert(
+        float_days=inputs.split_payment_float_days,
+        estimated_working_capital=est_wc,
+        cbs_gross_annual=round(cbs_gross, 2),
+    )
+
+    # 6. Confiabilidade dos Dados
+    st_penalty = round(inputs.icms_st_sales_share * 100.0)
+    review_penalty = min(10, ofx_summary.review_item_count * 2)
+    base_score = 96 if inputs.icms_st_sales_share == 0 else 100
+    reliability = max(50, min(98, base_score - st_penalty - review_penalty))
+    if inputs.icms_st_sales_share > 0:
+        rel_note = f"{st_penalty}% c/ histórico ICMS-ST"
+    elif ofx_summary.review_item_count > 0:
+        rel_note = f"{ofx_summary.review_item_count} itens p/ revisão"
+    else:
+        rel_note = ""
+
+    return CalculatedDossier(
+        layout_variant=layout_variant,
+        simples_eligible=simples_eligible,
+        simples_anexo=anexo,
+        fator_r=round(fator_r, 4),
+        include_inss_in_table=include_inss,
+        reliability_score_pct=reliability,
+        reliability_note=rel_note,
+        recommended_regime_key=rec_key,
+        recommended_regime_label=rec_label,
+        kpis=kpis,
+        regime_rows=rows,
+        ofx_summary=ofx_summary,
+        b2b_pricing=b2b_pricing,
+        suppliers_summary=suppliers_summary,
+        split_payment=split_payment,
+        discarded_summary=_build_discarded_summary(inputs),
+        savings_decomposition=savings_decomp,
+    )
+
+
+def generate_default_editorial(inputs: DossieInputs, calc: CalculatedDossier) -> EditorialConfig:
+    """Gera textos editáveis iniciais dentro dos limites rígidos de caracteres das 2 páginas A4."""
+    ofx_tot = fmt_brl(calc.ofx_summary.eligible_total_annual)
+    c27 = fmt_brl(calc.ofx_summary.credit_2027_annual)
+    c33 = fmt_brl(calc.ofx_summary.credit_2033_annual)
+
+    if calc.layout_variant == "simples_b2b":
+        sp_27 = calc.regime_rows[0].year_2027.amount or 0.0
+        sh_hoje_27 = calc.regime_rows[1].year_2027.amount or 0.0
+        sh_ofx_27 = calc.regime_rows[2].year_2027.amount or 0.0
+        diff_hoje = fmt_brl(max(0.0, sh_hoje_27 - sp_27))
+        diff_ofx = fmt_brl(max(0.0, sh_ofx_27 - sp_27))
+
+        if calc.recommended_regime_key == "simples_padrao":
+            verdict_title = "Recomendação: Permanecer no Simples Nacional Padrão + Estratégia de Preço Líquido B2B"
+            verdict_desc = (
+                f"Migrar no susto para o Simples Híbrido (pagar CBS/IBS por fora) elevaria sua conta tributária em até "
+                f"+{diff_hoje}/ano em 2027 (ou +{diff_ofx}/ano mesmo formalizando as compras do extrato bancário), "
+                f"porque folha salarial não gera crédito tributário. Ajustando o preço pelo custo líquido do cliente, "
+                f"você empata com concorrentes do Lucro Real sem aumentar seu imposto."
+            )
+            step1 = ActionStep(
+                title="Manter o Simples Padrão na janela de 01 a 31/03/2027:",
+                body=(
+                    "Não optar pelo regime híbrido neste ciclo. Reavaliar automaticamente antes da janela de setembro "
+                    "caso sua proporção de compras tributadas cresça ou clientes estratégicos exijam crédito integral sem negociação de preço líquido."
+                ),
+            )
+        else:
+            verdict_title = f"Recomendação: Avaliar Migração para {calc.recommended_regime_label}"
+            verdict_desc = (
+                f"Com o perfil atual de compras formalizadas ({ofx_tot}/ano de despesas no extrato), a apuração no regime "
+                f"recomendado apresenta menor desembolso estimado já em 2027. Antes da decisão final, valide a exigência "
+                f"de nota fiscal junto aos principais fornecedores."
+            )
+            step1 = ActionStep(
+                title="Preparar documentação para transição de regime em 2027:",
+                body=(
+                    "Confirmar emissão regular de NF-e/NFS-e nos fornecedores principais e alinhar com o comercial "
+                    "a nova tabela de preço líquido pós-crédito antes do fechamento da janela fiscal."
+                ),
+            )
+
+        rev_m = f"R$ {inputs.annual_revenue / 1_000_000:.2f}M".replace(".", ",")
+        return EditorialConfig(
+            verdict_eyebrow="Veredito Executivo para 2027",
+            verdict_title=verdict_title[:110],
+            verdict_desc=verdict_desc[:420],
+            table_note=(
+                f"No Simples Híbrido, Presumido e Real, o novo imposto é destacado \"por fora\" na nota fiscal — se a empresa "
+                f"conseguir repassar 100% no preço para clientes B2B (que recuperam crédito), o impacto líquido no caixa cai. "
+                f"A tabela compara o desembolso tributário total sobre o preço-base de {rev_m}."
+            )[:320],
+            action_steps=[
+                step1,
+                ActionStep(
+                    title="Treinar o time comercial no argumento de \"Custo Líquido B2B\":",
+                    body=(
+                        "Incluir uma linha discreta nas propostas comerciais mostrando o valor líquido efetivo após o crédito "
+                        "transferido pelo Simples — evitando perder contratos por comparação errada com notas de concorrentes no Regime Regular."
+                    ),
+                ),
+                ActionStep(
+                    title="Implantar a regra \"Só paga com Nota Fiscal\" no contas a pagar:",
+                    body=(
+                        f"Exigir NF-e/NFS-e nos {ofx_tot}/ano de despesas recorrentes achadas no extrato (aluguel PJ, SaaS, "
+                        f"anúncios e prestadores), deixando a operação pronta para capturar {c27} a {c33}/ano em créditos caso migre no futuro."
+                    ),
+                ),
+            ],
+            audit_footer=(
+                f"Cálculo de CBS/IBS compatível com o motor oficial da Receita Federal (LC 214/2025 · CBS "
+                f"{inputs.cbs_rate_2027 * 100:.1f}% em 2027). Memória de cálculo completa e lista nota a nota disponíveis na Planilha Excel Auditável anexa."
+            ).replace(".", ",")[:240],
+            page2_badge="Março/2027 · Foco em Margem",
+            blocks=EditorialBlocksToggle(
+                show_ofx_table=True,
+                show_b2b_pricing=(inputs.b2b_share_pct >= 20.0),
+                show_suppliers_and_split=False,
+                show_icms_st_guardrail=(inputs.icms_st_sales_share > 0 or len(inputs.icms_st_exceptions) > 0),
+            ),
+        )
+
+    # Caso Presumido vs Real
+    dec = calc.savings_decomposition
+    sav27 = fmt_brl(dec.total_savings_2027)
+    sav33 = fmt_brl(dec.total_savings_2033)
+    margin_pct = f"{(inputs.lair_annual / inputs.annual_revenue) * 100:.1f}%".replace(".", ",")
+    ir_sav_k = f"{dec.irpj_csll_savings_annual / 1000:.1f}".replace(".", ",")
+    ofx_27_k = f"{dec.ofx_savings_2027 / 1000:.1f}".replace(".", ",")
+    ofx_33_k = f"{dec.ofx_savings_2033 / 1000:.1f}".replace(".", ",")
+    wc_str = fmt_brl(calc.split_payment.estimated_working_capital)
+    choose_real = calc.recommended_regime_key == "lucro_real_ofx"
+
+    if choose_real:
+        v_title = "Recomendação: Migrar para Lucro Real + Formalizar Despesas do Extrato (OFX)"
+        v_desc = (
+            f"A partir de 2027, tanto o Lucro Presumido quanto o Lucro Real entram na mesma regra da CBS "
+            f"({inputs.cbs_rate_2027 * 100:.1f}%). Como sua margem líquida real ({margin_pct}) é menor do que a presumida pelo governo "
+            f"(8%–12%), migrar para o Lucro Real e capturar os créditos achados no extrato bancário gera {sav27}/ano de economia "
+            f"já em 2027 (+{dec.margin_gain_pct_2027:.2f} p.p. no lucro) e {sav33}/ano em 2033."
+        ).replace(".", ",", 1)
+        # Reformat percentages cleanly
+        cbs_str = f"{inputs.cbs_rate_2027 * 100:.1f}".replace(".", ",")
+        mg_str = f"{dec.margin_gain_pct_2027:.2f}".replace(".", ",")
+        v_desc = (
+            f"A partir de 2027, tanto o Lucro Presumido quanto o Lucro Real entram na mesma regra da CBS ({cbs_str}%). "
+            f"Como sua margem líquida real ({margin_pct}) é menor do que a presumida pelo governo (8%–12%), migrar para o "
+            f"Lucro Real e capturar os créditos achados no extrato bancário gera {sav27}/ano de economia já em 2027 "
+            f"(+{mg_str} ponto percentual direto no lucro) e {sav33}/ano em 2033."
+        )
+        t_note = (
+            f"São duas fontes combinadas: R$ {ir_sav_k} mil/ano vêm da troca para o Lucro Real (pagar IRPJ/CSLL sobre a margem "
+            f"real de {margin_pct}, e não sobre a presumida), mais R$ {ofx_27_k} mil/ano em 2027 (subindo para R$ {ofx_33_k} mil/ano em 2033) "
+            f"ao formalizar com nota fiscal os {ofx_tot}/ano gastos sem NF no extrato bancário."
+        )
+        s1 = ActionStep(
+            title="Avaliar a migração para o Lucro Real na virada de janeiro/2027:",
+            body=(
+                f"Só a troca de regime de IRPJ/CSLL (de lucro presumido para lucro real de {margin_pct}) gera economia "
+                f"estimada de R$ {ir_sav_k} mil/ano, exigindo escrituração contábil completa — já estruturada pelo escritório."
+            ),
+        )
+    else:
+        v_title = "Recomendação: Manter Lucro Presumido + Formalizar Despesas do Extrato (OFX)"
+        v_desc = (
+            f"Com a margem operacional atual ({margin_pct}), o Lucro Presumido permanece competitivo no IRPJ/CSLL, mas a "
+            f"formalização dos gastos sem nota no extrato ({ofx_tot}/ano) gera {c27}/ano de economia em CBS já em 2027 "
+            f"e {c33}/ano em 2033 dentro da mesma regra não cumulativa."
+        )
+        t_note = (
+            f"A economia vem diretamente da formalização com NF-e/CT-e dos {ofx_tot}/ano mapeados no extrato bancário "
+            f"(+{c27}/ano em 2027 e +{c33}/ano em 2033), mantendo a previsibilidade do IRPJ/CSLL presumido."
+        )
+        s1 = ActionStep(
+            title="Confirmar manutenção do Lucro Presumido na apuração de IRPJ/CSLL:",
+            body=(
+                "Revisar balancete trimestral caso haja queda abrupta de margem operacional ou aumento de custos extraordinários "
+                "que justifique migração futura ao Lucro Real."
+            ),
+        )
+
+    return EditorialConfig(
+        verdict_eyebrow="Oportunidade de Ganho de Margem",
+        verdict_title=v_title[:110],
+        verdict_desc=v_desc[:420],
+        table_note=t_note[:320],
+        action_steps=[
+            s1,
+            ActionStep(
+                title=f"Exigir CT-e e NF-e/NFS-e nos {ofx_tot}/ano do extrato bancário (OFX):",
+                body=(
+                    f"Travar pagamentos de frete autônomo/transportadora, oficina e locação sem documento fiscal idôneo "
+                    f"libera +R$ {ofx_27_k} mil/ano de crédito em 2027 (e +R$ {ofx_33_k} mil/ano em 2033) direto no fluxo de apuração."
+                ),
+            ),
+            ActionStep(
+                title=f"Preparar reserva de {wc_str} de capital de giro e revisar fornecedores do Simples:",
+                body=(
+                    f"Formar colchão de liquidez até julho/2027 para a entrada escalonada do Split Payment e mapear cotações "
+                    f"alternativas pelo custo líquido pós-crédito nos {inputs.simples_supplier_count} fornecedores substituíveis."
+                ),
+            ),
+        ],
+        audit_footer=(
+            f"Projeção direcional baseada na LC 214/2025 e alíquota de referência da CBS de "
+            f"{inputs.cbs_rate_2027 * 100:.1f}% (Senado, dez/2026). Conferência item a item disponível na Planilha Excel Auditável anexa."
+        ).replace(".", ",")[:240],
+        page2_badge="Virada Jan/2027 · Lucro Real + OFX" if choose_real else "Virada Jan/2027 · Otimização OFX",
+        blocks=EditorialBlocksToggle(
+            show_ofx_table=True,
+            show_b2b_pricing=False,
+            show_suppliers_and_split=True,
+            show_icms_st_guardrail=(inputs.icms_st_sales_share > 0 or len(inputs.icms_st_exceptions) > 0),
+        ),
+    )

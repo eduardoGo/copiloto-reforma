@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CompNfse xmlns="http://www.abrasf.org.br/nfse.xsd">
+  <Nfse>
+    <InfNfse>
+      <Numero>202600815</Numero>
+      <DataEmissao>2026-06-15T14:20:00</DataEmissao>
+      <OptanteSimplesNacional>1</OptanteSimplesNacional>
+      <Servico>
+        <Valores>
+          <ValorServicos>150000.00</ValorServicos>
+        </Valores>
+        <Discriminacao>Servicos de Consultoria em Performance e TI B2B</Discriminacao>
+      </Servico>
+      <PrestadorServico>
+        <IdentificacaoPrestador>
+          <Cnpj>27451890000112</Cnpj>
+        </IdentificacaoPrestador>
+        <RazaoSocial>Norte Digital Ltda.</RazaoSocial>
+      </PrestadorServico>
+      <TomadorServico>
+        <IdentificacaoTomador>
+          <CpfCnpj>
+            <Cnpj>55888999000177</Cnpj>
+          </CpfCnpj>
+        </IdentificacaoTomador>
+        <RazaoSocial>Grupo Industrial Paulista S.A.</RazaoSocial>
+      </TomadorServico>
+    </InfNfse>
+  </Nfse>
+</CompNfse>

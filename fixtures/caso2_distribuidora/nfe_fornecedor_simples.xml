@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<nfeProc xmlns="http://www.portalfiscal.inf.br/nfe" versao="4.00">
+  <NFe>
+    <infNFe Id="NFe41260611222333000120550010000090011000900111" versao="4.00">
+      <ide>
+        <cUF>41</cUF>
+        <tpNF>1</tpNF>
+        <dhEmi>2026-06-09T09:30:00-03:00</dhEmi>
+      </ide>
+      <emit>
+        <CNPJ>11222333000120</CNPJ>
+        <xNome>Conduflex Cabos Ltda EPP</xNome>
+        <CRT>1</CRT>
+      </emit>
+      <dest>
+        <CNPJ>18920340000155</CNPJ>
+        <xNome>Distribuidora Horizonte Ltda.</xNome>
+      </dest>
+      <det nItem="1">
+        <prod>
+          <cProd>CAB-25MM</cProd>
+          <xProd>Cabo Eletrico 2,5mm Rolo 100m</xProd>
+          <NCM>85444900</NCM>
+          <CFOP>5102</CFOP>
+          <vProd>78000.00</vProd>
+        </prod>
+        <imposto>
+          <ICMS>
+            <ICMSSN102>
+              <CSOSN>102</CSOSN>
+            </ICMSSN102>
+          </ICMS>
+        </imposto>
+      </det>
+      <total>
+        <ICMSTot>
+          <vICMS>0.00</vICMS>
+          <vST>0.00</vST>
+          <vNF>78000.00</vNF>
+        </ICMSTot>
+      </total>
+    </infNFe>
+  </NFe>
+</nfeProc>

@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Copiloto Reforma · Workspace do Contador</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-left">
+      <div class="app-logo">CR</div>
+      <div>
+        <div class="app-title">Copiloto Contábil · Reforma Tributária</div>
+        <div class="app-sub" id="statusBar">Carregando base determinística...</div>
+      </div>
+    </div>
+
+    <div class="topbar-center">
+      <button class="btn-case active" id="btnCaso1" data-case="caso1">Caso 1: Simples B2B</button>
+      <button class="btn-case" id="btnCaso2" data-case="caso2">Caso 2: Presumido → Real</button>
+      <button class="btn-outline" id="btnOpenUpload">+ Novo Upload XML/OFX</button>
+    </div>
+
+    <div class="topbar-right">
+      <label class="lgpd-switch" title="Mascara nomes e CNPJs antes de enviar contexto para IA">
+        <input type="checkbox" id="toggleLgpd" checked />
+        <span>Ativar anonimização de cliente (LGPD)</span>
+      </label>
+      <a class="btn-secondary" id="btnDownloadXlsx" href="#" target="_blank">Baixar Excel Auditável</a>
+      <a class="btn-primary" id="btnDownloadPdf" href="#" target="_blank">Baixar PDF (2 págs)</a>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <!-- Coluna Esquerda: Controles 80/20 -->
+    <aside class="panel panel-left">
+      <div class="tabs">
+        <button class="tab-btn active" data-tab="ofx">OFX &amp; Auditoria</button>
+        <button class="tab-btn" data-tab="brand">Marca &amp; Textos</button>
+      </div>
+
+      <section class="tab-content active" id="tab-ofx">
+        <div class="summary-pill-box">
+          <div>
+            <span class="mini-label">OFX Elegível Ativo</span>
+            <strong id="ofxTotalDisplay">R$ 0/ano</strong>
+          </div>
+          <div>
+            <span class="mini-label">Crédito 2027</span>
+            <strong id="ofxCredit27Display" class="text-gain">R$ 0</strong>
+          </div>
+        </div>
+        <p class="helper-text">
+          Desmarque despesas que não geram crédito (ex.: aluguel pago a Pessoa Física) para recalcular o dossiê em tempo real.
+        </p>
+        <div id="ofxList" class="ofx-list"></div>
+      </section>
+
+      <section class="tab-content" id="tab-brand">
+        <div class="form-section">
+          <h4>Identidade do Escritório (White-Label)</h4>
+          <label class="field">
+            <span>Nome do Escritório</span>
+            <input type="text" id="inputOfficeName" maxlength="48" />
+          </label>
+          <div class="field-row">
+            <label class="field">
+              <span>Sigla (até 3)</span>
+              <input type="text" id="inputLogoInitials" maxlength="3" />
+            </label>
+            <label class="field">
+              <span>Cor Principal</span>
+              <input type="color" id="inputPrimaryColor" />
+            </label>
+            <label class="field">
+              <span>Cor Destaque</span>
+              <input type="color" id="inputAccentColor" />
+            </label>
+          </div>
+          <div class="preset-row">
+            <button type="button" class="preset-chip" data-primary="#0F2942" data-accent="#0D9488">Azul + Verde</button>
+            <button type="button" class="preset-chip" data-primary="#0F172A" data-accent="#4F46E5">Grafite + Índigo</button>
+            <button type="button" class="preset-chip" data-primary="#1E293B" data-accent="#059669">Executivo Esmeralda</button>
+          </div>
+          <label class="checkbox-inline">
+            <input type="checkbox" id="chkSaveDefaultBranding" />
+            <span>Salvar como padrão do escritório</span>
+          </label>
+          <button type="button" class="btn-outline full" id="btnSaveBranding">Aplicar Marca no Preview</button>
+        </div>
+
+        <div class="form-section">
+          <h4>Textos Editáveis (com trava de 2 páginas)</h4>
+          <label class="field">
+            <span>Título do Veredito <small id="cntVerdictTitle">0/110</small></span>
+            <input type="text" id="inputVerdictTitle" maxlength="110" />
+          </label>
+          <label class="field">
+            <span>Resumo do Veredito <small id="cntVerdictDesc">0/420</small></span>
+            <textarea id="inputVerdictDesc" rows="4" maxlength="420"></textarea>
+          </label>
+          <label class="field">
+            <span>Passo 1 — Título <small id="cntStep1Title">0/95</small></span>
+            <input type="text" id="inputStep1Title" maxlength="95" />
+          </label>
+          <label class="field">
+            <span>Passo 1 — Descrição <small id="cntStep1Body">0/260</small></span>
+            <textarea id="inputStep1Body" rows="3" maxlength="260"></textarea>
+          </label>
+
+          <h4>Blocos Opcionais (Página 2)</h4>
+          <label class="checkbox-inline"><input type="checkbox" id="chkBlockOfx" /><span>Tabela de Créditos OFX</span></label>
+          <label class="checkbox-inline"><input type="checkbox" id="chkBlockB2B" /><span>Cola Comercial: Preço Líquido B2B</span></label>
+          <label class="checkbox-inline"><input type="checkbox" id="chkBlockSuppliers" /><span>Fornecedores Simples &amp; Split Payment</span></label>
+          <label class="checkbox-inline"><input type="checkbox" id="chkBlockSt" /><span>Guardrail de Revisão (ICMS-ST)</span></label>
+
+          <button type="button" class="btn-primary full" id="btnSaveEditorial">Salvar Textos e Blocos</button>
+        </div>
+      </section>
+    </aside>
+
+    <!-- Coluna Central: Preview Fiel do PDF -->
+    <section class="panel panel-center">
+      <div class="preview-toolbar">
+        <span id="previewMeta" class="preview-meta">Preview A4 (2 páginas)</span>
+        <div class="preview-actions">
+          <button type="button" class="btn-mini" id="btnZoomFit">Ajustar</button>
+          <button type="button" class="btn-mini" id="btnZoom100">100%</button>
+        </div>
+      </div>
+      <div class="preview-stage" id="previewStage">
+        <iframe id="previewFrame" title="Preview do Dossiê A4"></iframe>
+      </div>
+    </section>
+
+    <!-- Coluna Direita: Copiloto do Dossiê -->
+    <aside class="panel panel-right">
+      <div class="chat-header">
+        <div>
+          <h4>Copiloto do Dossiê</h4>
+          <p>Audita XML/OFX e recalcula no motor Python — zero conta de cabeça.</p>
+        </div>
+        <span class="ai-badge" id="aiModeBadge">Motor Local</span>
+      </div>
+
+      <div class="quick-prompts">
+        <button type="button" class="quick-btn" data-prompt="Auditar itens do OFX">Auditar itens do OFX</button>
+        <button type="button" class="quick-btn" data-prompt="Simular sem aluguel PF">Simular sem aluguel PF</button>
+        <button type="button" class="quick-btn" data-prompt="Gerar resumo para WhatsApp">Resumo p/ WhatsApp</button>
+        <button type="button" class="quick-btn" data-prompt="Deixar o veredito mais conservador">Veredito mais conservador</button>
+      </div>
+
+      <div class="chat-feed" id="chatFeed"></div>
+
+      <form class="chat-form" id="chatForm">
+        <input type="text" id="chatInput" placeholder="Ex.: Tira aluguel PF e recalcula, ou explique o ICMS-ST..." autocomplete="off" />
+        <button type="submit" class="btn-primary">Enviar</button>
+      </form>
+    </aside>
+  </main>
+
+  <!-- Modal Upload XML / OFX -->
+  <div class="modal-backdrop hidden" id="uploadModal">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>Gerar Dossiê com Arquivos Reais (XML + OFX/CSV)</h3>
+        <button type="button" class="btn-mini" id="btnCloseUpload">Fechar</button>
+      </div>
+      <form id="uploadForm" class="upload-form">
+        <div class="field-row">
+          <label class="field">
+            <span>Nome da Empresa Cliente</span>
+            <input type="text" id="upClientName" value="Empresa Exemplo Ltda." required />
+          </label>
+          <label class="field">
+            <span>CNPJ</span>
+            <input type="text" id="upCnpj" value="27.451.890/0001-12" />
+          </label>
+        </div>
+        <div class="field-row">
+          <label class="field">
+            <span>Setor</span>
+            <select id="upSector">
+              <option value="servicos">Serviços</option>
+              <option value="comercio">Comércio / Atacado</option>
+              <option value="industria">Indústria</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>UF</span>
+            <input type="text" id="upUf" value="SP" maxlength="2" />
+          </label>
+          <label class="field">
+            <span>Regime Atual</span>
+            <select id="upRegime">
+              <option value="simples_padrao">Simples Nacional</option>
+              <option value="lucro_presumido">Lucro Presumido</option>
+              <option value="lucro_real">Lucro Real</option>
+            </select>
+          </label>
+        </div>
+        <div class="field-row">
+          <label class="field">
+            <span>Faturamento Anual (R$)</span>
+            <input type="number" id="upRevenue" value="1800000" min="10000" step="1000" required />
+          </label>
+          <label class="field">
+            <span>Folha + Pró-labore Anual (R$)</span>
+            <input type="number" id="upPayroll" value="576000" min="0" step="1000" />
+          </label>
+          <label class="field">
+            <span>Lucro Antes IR (R$)</span>
+            <input type="number" id="upLair" value="446000" min="0" step="1000" />
+          </label>
+        </div>
+        <div class="field-row">
+          <label class="field">
+            <span>Fator Anualização do Extrato (ex.: 12 p/ 1 mês)</span>
+            <input type="number" id="upFactor" value="12" min="1" max="24" step="1" />
+          </label>
+          <label class="field">
+            <span>Arquivos XML NF-e/NFS-e e OFX/CSV</span>
+            <input type="file" id="upFiles" multiple accept=".xml,.ofx,.csv" />
+          </label>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn-outline" id="btnCancelUpload">Cancelar</button>
+          <button type="submit" class="btn-primary">Processar Arquivos e Gerar Dossiê</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

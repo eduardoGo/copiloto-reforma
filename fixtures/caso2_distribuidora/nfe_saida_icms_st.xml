@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<nfeProc xmlns="http://www.portalfiscal.inf.br/nfe" versao="4.00">
+  <NFe>
+    <infNFe Id="NFe41260618920340000155550010000148211000482190" versao="4.00">
+      <ide>
+        <cUF>41</cUF>
+        <tpNF>1</tpNF>
+        <dhEmi>2026-06-11T11:00:00-03:00</dhEmi>
+      </ide>
+      <emit>
+        <CNPJ>18920340000155</CNPJ>
+        <xNome>Distribuidora Horizonte Ltda.</xNome>
+        <CRT>3</CRT>
+      </emit>
+      <dest>
+        <CNPJ>77333444000199</CNPJ>
+        <xNome>Construtora Araucaria Ltda</xNome>
+      </dest>
+      <det nItem="1">
+        <prod>
+          <cProd>DISJ-32A</cProd>
+          <xProd>Disjuntor Bipolar 32A Linha Eletrica</xProd>
+          <NCM>85369090</NCM>
+          <CFOP>5405</CFOP>
+          <vProd>88000.00</vProd>
+        </prod>
+        <imposto>
+          <ICMS>
+            <ICMS60>
+              <CST>60</CST>
+              <vICMSSTRet>9680.00</vICMSSTRet>
+            </ICMS60>
+          </ICMS>
+        </imposto>
+      </det>
+      <total>
+        <ICMSTot>
+          <vICMS>0.00</vICMS>
+          <vST>9680.00</vST>
+          <vNF>88000.00</vNF>
+        </ICMSTot>
+      </total>
+    </infNFe>
+  </NFe>
+</nfeProc>

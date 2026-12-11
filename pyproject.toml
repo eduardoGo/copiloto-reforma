@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "copiloto-reforma"
+version = "0.1.0"
+description = "Copiloto Contábil para a Reforma Tributária brasileira (LC 214/2025) — motor determinístico, reconciliação OFX × XML, dossiês white-label e IA com tool calling."
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn>=0.30.0",
+    "pydantic>=2.8.0",
+    "python-multipart>=0.0.9",
+    "playwright>=1.48.0",
+    "openpyxl>=3.1.5",
+    "httpx>=0.27.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

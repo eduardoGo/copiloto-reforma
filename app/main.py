@@ -1,0 +1,315 @@
+"""API FastAPI principal do Copiloto Contábil da Reforma Tributária (MVP v0)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any, Optional
+
+from fastapi import Body, FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from app.ai.copilot import get_ai_mode, handle_copilot_message
+from app.engine.demos import build_demo_caso1, build_demo_caso2
+from app.engine.ofx_reconciler import reconcile_ofx_with_xmls
+from app.engine.tax_engine import calculate_dossier, generate_default_editorial
+from app.exporters.excel_exporter import export_dossier_excel
+from app.exporters.html_renderer import render_dossier_html
+from app.exporters.pdf_exporter import export_dossier_pdf_async
+from app.models.dossie_state import (
+    DossieInputs,
+    DossieState,
+    EditorialConfig,
+    OfficeBranding,
+    SimplesSupplierItem,
+    now_iso,
+)
+from app.parsers.ofx_parser import BankTransaction, parse_bank_csv, parse_ofx
+from app.parsers.xml_nfe import ParsedNfeDoc, parse_nfe_xml, summarize_parsed_nfe_docs
+from app.storage import Storage
+
+WEB_DIR = Path(__file__).resolve().parent.parent / "web"
+
+app = FastAPI(title="Copiloto Contábil Reforma Tributária", version="0.1.0")
+if WEB_DIR.exists():
+    app.mount("/static", StaticFiles(directory=str(WEB_DIR)), name="static")
+
+
+def _get_storage() -> Storage:
+    return Storage()
+
+
+class BrandingUpdatePayload(OfficeBranding):
+    save_as_default: bool = False
+
+
+class OfxTogglePayload(BaseModel):
+    active: bool
+    legal_reason: Optional[str] = Field(default=None, max_length=220)
+
+
+class AnonymizationTogglePayload(BaseModel):
+    anonymization_active: bool
+
+
+class ChatRequestPayload(BaseModel):
+    message: str = Field(..., min_length=1, max_length=1200)
+
+
+class UploadMetadataPayload(BaseModel):
+    client_name: str = Field(..., min_length=2, max_length=80)
+    cnpj: str = Field(default="00.000.000/0001-00", max_length=24)
+    sector: str = Field(default="servicos")
+    uf: str = Field(default="SP", min_length=2, max_length=2)
+    b2b_share_pct: float = Field(default=80.0, ge=0.0, le=100.0)
+    current_regime: str = Field(default="simples_padrao")
+    decision_window: str = Field(default="Janeiro/2027")
+    annual_revenue: Optional[float] = Field(default=None, gt=0.0)
+    annual_payroll: float = Field(default=360_000.0, ge=0.0)
+    cmv_total: Optional[float] = Field(default=None, ge=0.0)
+    purchases_with_nf: Optional[float] = Field(default=None, ge=0.0)
+    icms_net_annual: float = Field(default=0.0, ge=0.0)
+    iss_rate: float = Field(default=0.05, ge=0.0, le=0.05)
+    lair_annual: float = Field(default=300_000.0, ge=0.0)
+    annualize_ofx_factor: float = Field(default=1.0, gt=0.0, le=24.0)
+    anonymization_active: bool = True
+
+
+def _require_dossier(dossier_id: str) -> DossieState:
+    st = _get_storage().get_dossier(dossier_id)
+    if st is None:
+        raise HTTPException(status_code=404, detail=f"Dossiê '{dossier_id}' não encontrado.")
+    return st
+
+
+@app.get("/", include_in_schema=False)
+def serve_index() -> FileResponse:
+    index_path = WEB_DIR / "index.html"
+    if not index_path.exists():
+        raise HTTPException(status_code=404, detail="Interface web não encontrada.")
+    return FileResponse(str(index_path))
+
+
+@app.get("/api/health")
+def health_check() -> dict[str, str]:
+    return {"status": "ok", "ai_mode": get_ai_mode(), "version": "0.1.0"}
+
+
+@app.post("/api/dossiers/demo/{case_id}", response_model=DossieState)
+def create_or_reset_demo(case_id: str, use_saved_branding: bool = False) -> DossieState:
+    storage = _get_storage()
+    branding = storage.get_default_branding() if use_saved_branding else None
+    if case_id == "caso1":
+        state = build_demo_caso1(branding_override=branding)
+    elif case_id == "caso2":
+        state = build_demo_caso2(branding_override=branding)
+    else:
+        raise HTTPException(status_code=400, detail="case_id deve ser 'caso1' ou 'caso2'.")
+    return storage.save_dossier(state)
+
+
+@app.get("/api/dossiers")
+def list_dossiers() -> list[dict[str, Any]]:
+    return _get_storage().list_dossiers()
+
+
+@app.get("/api/dossiers/{dossier_id}", response_model=DossieState)
+def get_dossier(dossier_id: str) -> DossieState:
+    return _require_dossier(dossier_id)
+
+
+@app.post("/api/dossiers/upload", response_model=DossieState)
+async def upload_and_generate_dossier(
+    metadata_json: str = Form(...),
+    files: list[UploadFile] = File(default=[]),
+) -> DossieState:
+    try:
+        meta = UploadMetadataPayload.model_validate_json(metadata_json)
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=f"Metadados inválidos: {exc}") from exc
+
+    xml_docs: list[ParsedNfeDoc] = []
+    transactions: list[BankTransaction] = []
+
+    for f in files:
+        raw = await f.read()
+        fname = (f.filename or "").lower()
+        if fname.endswith(".xml"):
+            try:
+                xml_docs.append(parse_nfe_xml(raw, company_cnpj=meta.cnpj, filename=f.filename or ""))
+            except Exception as exc:
+                raise HTTPException(status_code=422, detail=f"Erro ao ler XML '{f.filename}': {exc}") from exc
+        elif fname.endswith(".ofx"):
+            transactions.extend(parse_ofx(raw, filename=f.filename or "extrato.ofx"))
+        elif fname.endswith(".csv"):
+            transactions.extend(parse_bank_csv(raw))
+
+    xml_summary = summarize_parsed_nfe_docs(xml_docs)
+    factor = meta.annualize_ofx_factor
+
+    annual_rev = meta.annual_revenue or max(xml_summary["sales_total"] * factor, 1_200_000.0)
+    if meta.sector == "comercio":
+        cmv_total = meta.cmv_total if meta.cmv_total is not None else round(xml_summary["purchases_total"] * factor, 2)
+        purchases_nf = meta.purchases_with_nf if meta.purchases_with_nf is not None else 0.0
+    else:
+        cmv_total = meta.cmv_total if meta.cmv_total is not None else 0.0
+        purchases_nf = (
+            meta.purchases_with_nf
+            if meta.purchases_with_nf is not None
+            else round(xml_summary["purchases_total"] * factor, 2)
+        )
+
+    audit_items = reconcile_ofx_with_xmls(transactions, xml_docs, annualize_factor=factor)
+
+    suppliers_models = [
+        SimplesSupplierItem(
+            cnpj_masked=s["cnpj_masked"],
+            supplier_name=s["supplier_name"],
+            annual_purchases=round(s["annual_purchases"] * factor, 2),
+            xml_count=s["xml_count"],
+            credit_rate_2027=0.022,
+            credit_gap_2027=round(s["annual_purchases"] * factor * (0.105 - 0.022), 2),
+        )
+        for s in xml_summary["simples_suppliers"]
+    ]
+
+    inputs = DossieInputs(
+        client_name=meta.client_name,
+        cnpj=meta.cnpj,
+        sector=meta.sector,  # type: ignore[arg-type]
+        uf=meta.uf,
+        b2b_share_pct=meta.b2b_share_pct,
+        current_regime=meta.current_regime,  # type: ignore[arg-type]
+        decision_window=meta.decision_window,
+        data_base_label=f"{len(xml_docs)} XMLs + {len(transactions)} lançamentos OFX",
+        annual_revenue=annual_rev,
+        annual_payroll=meta.annual_payroll,
+        cmv_total=cmv_total,
+        cmv_simples_share=xml_summary["cmv_simples_share"],
+        purchases_with_nf=purchases_nf,
+        icms_net_annual=meta.icms_net_annual,
+        iss_rate=meta.iss_rate,
+        lair_annual=meta.lair_annual,
+        simples_supplier_count=len(suppliers_models),
+        icms_st_sales_share=xml_summary["icms_st_sales_share"],
+        ofx_items=audit_items,
+        icms_st_exceptions=xml_summary["icms_st_exceptions"],
+        simples_suppliers=suppliers_models,
+        anonymization_active=meta.anonymization_active,
+    )
+
+    calculated = calculate_dossier(inputs)
+    editorial = generate_default_editorial(inputs, calculated)
+    storage = _get_storage()
+    branding = storage.get_default_branding() or OfficeBranding()
+
+    state = DossieState(
+        case_template="simples_b2b" if calculated.layout_variant == "simples_b2b" else "presumido_real",
+        branding=branding,
+        inputs=inputs,
+        calculated=calculated,
+        editorial=editorial,
+    )
+    return storage.save_dossier(state)
+
+
+@app.patch("/api/dossiers/{dossier_id}/branding", response_model=DossieState)
+def update_branding(dossier_id: str, payload: BrandingUpdatePayload) -> DossieState:
+    state = _require_dossier(dossier_id)
+    new_branding = OfficeBranding.model_validate(payload.model_dump(exclude={"save_as_default"}))
+    state.branding = new_branding
+    state.updated_at = now_iso()
+    storage = _get_storage()
+    if payload.save_as_default:
+        storage.save_default_branding(new_branding)
+    return storage.save_dossier(state)
+
+
+@app.patch("/api/dossiers/{dossier_id}/editorial", response_model=DossieState)
+def update_editorial(dossier_id: str, patch: dict[str, Any] = Body(...)) -> DossieState:
+    state = _require_dossier(dossier_id)
+    merged = state.editorial.model_dump()
+    for key, val in patch.items():
+        if key == "blocks" and isinstance(val, dict):
+            merged["blocks"] = {**merged["blocks"], **val}
+        else:
+            merged[key] = val
+    try:
+        validated = EditorialConfig.model_validate(merged)
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    state.editorial = validated
+    state.updated_at = now_iso()
+    return _get_storage().save_dossier(state)
+
+
+@app.patch("/api/dossiers/{dossier_id}/inputs/anonymization", response_model=DossieState)
+def toggle_anonymization(dossier_id: str, payload: AnonymizationTogglePayload) -> DossieState:
+    state = _require_dossier(dossier_id)
+    state.inputs.anonymization_active = payload.anonymization_active
+    state.updated_at = now_iso()
+    return _get_storage().save_dossier(state)
+
+
+@app.patch("/api/dossiers/{dossier_id}/ofx/{item_id}", response_model=DossieState)
+def toggle_ofx_item(dossier_id: str, item_id: str, payload: OfxTogglePayload) -> DossieState:
+    state = _require_dossier(dossier_id)
+    found = False
+    for item in state.inputs.ofx_items:
+        if item.id == item_id:
+            item.active = payload.active
+            if payload.legal_reason is not None:
+                item.legal_reason = payload.legal_reason
+            found = True
+            break
+    if not found:
+        raise HTTPException(status_code=404, detail=f"Item OFX '{item_id}' não encontrado.")
+    state.calculated = calculate_dossier(state.inputs)
+    state.updated_at = now_iso()
+    return _get_storage().save_dossier(state)
+
+
+@app.post("/api/dossiers/{dossier_id}/chat")
+def chat_with_dossier(dossier_id: str, payload: ChatRequestPayload) -> dict[str, Any]:
+    state = _require_dossier(dossier_id)
+    assistant_msg, state_updated = handle_copilot_message(payload.message, state)
+    state.updated_at = now_iso()
+    _get_storage().save_dossier(state)
+    return {
+        "reply": assistant_msg.model_dump(),
+        "tools_used": assistant_msg.tools_used,
+        "state_updated": state_updated,
+        "state": state.model_dump(),
+    }
+
+
+@app.get("/api/dossiers/{dossier_id}/preview.html", response_class=HTMLResponse)
+def preview_html(dossier_id: str) -> HTMLResponse:
+    state = _require_dossier(dossier_id)
+    return HTMLResponse(content=render_dossier_html(state))
+
+
+@app.get("/api/dossiers/{dossier_id}/export.pdf")
+async def export_pdf(dossier_id: str) -> Response:
+    state = _require_dossier(dossier_id)
+    res = await export_dossier_pdf_async(state)
+    safe_name = "".join(ch if ch.isalnum() else "_" for ch in state.inputs.client_name)[:40]
+    return Response(
+        content=res.pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="Dossie_{safe_name}.pdf"'},
+    )
+
+
+@app.get("/api/dossiers/{dossier_id}/export.xlsx")
+def export_xlsx(dossier_id: str) -> Response:
+    state = _require_dossier(dossier_id)
+    xlsx_bytes = export_dossier_excel(state)
+    safe_name = "".join(ch if ch.isalnum() else "_" for ch in state.inputs.client_name)[:40]
+    return Response(
+        content=xlsx_bytes,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="Auditoria_{safe_name}.xlsx"'},
+    )

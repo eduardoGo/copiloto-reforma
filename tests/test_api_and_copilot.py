@@ -182,6 +182,16 @@ def test_copilot_todos_fluxos_tool_calling(client: TestClient):
     assert r8.json()["state_updated"] is False
     assert "motor" not in r8.json()["reply"]["content"].lower()
 
+    # 8. Pergunta sobre confiabilidade contendo "está" não dispara falso positivo de "st"
+    r_pub = client.post("/api/dossiers/from-public-samples").json()["state"]
+    r9 = client.post(f"/api/dossiers/{r_pub['id']}/chat", json={"message": "Pq a confiabilidade está tão baixa?"})
+    assert r9.status_code == 200
+    reply_rel = r9.json()["reply"]["content"]
+    assert "Confiabilidade dos Dados" in reply_rel
+    assert "ICMS-ST" in reply_rel
+    assert "pendentes" in reply_rel
+    assert not reply_rel.startswith("**Notas com ICMS-ST")
+
 
 def test_ativar_descartado_via_api_e_bloquear_conciliado_xml(client: TestClient):
     did1 = client.post("/api/dossiers/demo/caso1").json()["id"]

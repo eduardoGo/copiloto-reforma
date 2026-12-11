@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -14,6 +15,8 @@ from app.ai.tools import TOOL_SCHEMAS, dispatch_tool
 from app.core.privacy import LgpdAnonymizer
 from app.engine.tax_engine import fmt_brl
 from app.models.dossie_state import ChatMessage, DossieState
+
+logger = logging.getLogger(__name__)
 
 SKILLS_DIR = Path(__file__).resolve().parent / "skills"
 
@@ -34,14 +37,16 @@ def get_ai_mode() -> str:
     return "local_deterministic"
 
 
-def _call_openai_chat(
+def _call_openai_compat_chat(
+    endpoint_url: str,
+    api_key: str,
+    model: str,
     user_message: str,
     state: DossieState,
     anonymizer: LgpdAnonymizer,
     skills_text: str,
+    extra_payload: dict[str, Any] | None = None,
 ) -> tuple[str, list[str], bool]:
-    api_key = os.environ["OPENAI_API_KEY"]
-    model = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
     safe_context = anonymizer.export_llm_safe_summary(state)
     safe_user_msg = anonymizer.anonymize_text(user_message)
 
@@ -50,29 +55,50 @@ def _call_openai_chat(
             "role": "system",
             "content": (
                 f"{skills_text}\n\n"
-                f"Contexto sanitizado do dossiê atual (dossie_state.json):\n"
+                f"Dados sanitizados atuais do relatório:\n"
                 f"{json.dumps(safe_context, ensure_ascii=False)}"
             ),
         },
-        {"role": "user", "content": safe_user_msg},
     ]
+
+    # Inclui as últimas 4 mensagens anteriores para manter memória natural da conversa
+    prior_history = state.chat_history[:-1][-4:]
+    for prev in prior_history:
+        messages.append(
+            {
+                "role": prev.role,
+                "content": anonymizer.anonymize_text(prev.content),
+            }
+        )
+
+    messages.append({"role": "user", "content": safe_user_msg})
     openai_tools = [{"type": "function", "function": t} for t in TOOL_SCHEMAS]
 
     tools_used: list[str] = []
     any_updated = False
 
-    for _ in range(3):
-        payload = json.dumps({"model": model, "messages": messages, "tools": openai_tools, "temperature": 0.1}).encode("utf-8")
+    for _ in range(4):
+        body_dict: dict[str, Any] = {
+            "model": model,
+            "messages": messages,
+            "tools": openai_tools,
+            "temperature": 0.1,
+        }
+        if extra_payload:
+            body_dict.update(extra_payload)
+
+        payload = json.dumps(body_dict).encode("utf-8")
         req = urllib.request.Request(
-            "https://api.openai.com/v1/chat/completions",
+            endpoint_url,
             data=payload,
-            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+            headers={"Authorization": f"Bearer {api_key.strip()}", "Content-Type": "application/json"},
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=25) as resp:
+        with urllib.request.urlopen(req, timeout=20) as resp:
             data = json.loads(resp.read().decode("utf-8"))
 
         choice = data["choices"][0]["message"]
+        # Preserva extra_content (ex.: thought_signature do Gemini 3.8) intacto ao reenviar no ciclo de tools
         messages.append(choice)
         tool_calls = choice.get("tool_calls") or []
         if not tool_calls:
@@ -94,7 +120,28 @@ def _call_openai_chat(
                 }
             )
 
-    return anonymizer.deanonymize_text(messages[-1].get("content", "Atualização concluída.")), tools_used, any_updated
+    return anonymizer.deanonymize_text(
+        messages[-1].get("content") or "Atualização concluída com os números do relatório."
+    ), tools_used, any_updated
+
+
+def _call_openai_chat(
+    user_message: str,
+    state: DossieState,
+    anonymizer: LgpdAnonymizer,
+    skills_text: str,
+) -> tuple[str, list[str], bool]:
+    api_key = os.environ["OPENAI_API_KEY"]
+    model = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
+    return _call_openai_compat_chat(
+        "https://api.openai.com/v1/chat/completions",
+        api_key,
+        model,
+        user_message,
+        state,
+        anonymizer,
+        skills_text,
+    )
 
 
 def _call_gemini_chat(
@@ -104,69 +151,29 @@ def _call_gemini_chat(
     skills_text: str,
 ) -> tuple[str, list[str], bool]:
     api_key = os.environ["GEMINI_API_KEY"]
-    model = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
-    safe_context = anonymizer.export_llm_safe_summary(state)
-    safe_user_msg = anonymizer.anonymize_text(user_message)
-
-    gemini_decls = [
-        {"name": t["name"], "description": t["description"], "parameters": t["parameters"]}
-        for t in TOOL_SCHEMAS
-    ]
-    contents: list[dict[str, Any]] = [
-        {"role": "user", "parts": [{"text": f"Pergunta do contador: {safe_user_msg}"}]}
-    ]
-    tools_used: list[str] = []
-    any_updated = False
-
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
-    for _ in range(3):
-        body = {
-            "systemInstruction": {
-                "parts": [
-                    {
-                        "text": f"{skills_text}\n\nDossiê sanitizado:\n{json.dumps(safe_context, ensure_ascii=False)}"
-                    }
-                ]
-            },
-            "contents": contents,
-            "tools": [{"functionDeclarations": gemini_decls}],
-            "generationConfig": {"temperature": 0.1},
-        }
-        req = urllib.request.Request(
-            url,
-            data=json.dumps(body).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=25) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-
-        cand = data["candidates"][0]["content"]
-        contents.append(cand)
-        parts = cand.get("parts") or []
-        fn_calls = [p["functionCall"] for p in parts if "functionCall" in p]
-        if not fn_calls:
-            texts = [p["text"] for p in parts if "text" in p]
-            return anonymizer.deanonymize_text("\n".join(texts)), tools_used, any_updated
-
-        fn_responses = []
-        for fc in fn_calls:
-            fn_name = fc["name"]
-            fn_args = fc.get("args") or {}
-            tools_used.append(fn_name)
-            result, updated = dispatch_tool(fn_name, fn_args, state)
-            any_updated = any_updated or updated
-            fn_responses.append(
-                {
-                    "functionResponse": {
-                        "name": fn_name,
-                        "response": anonymizer.anonymize_payload(result),
-                    }
-                }
+    primary_model = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+    models_to_try = list(dict.fromkeys([primary_model, "gemini-3.8-flash"]))
+    last_exc: Exception | None = None
+    for candidate_model in models_to_try:
+        try:
+            return _call_openai_compat_chat(
+                "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+                api_key,
+                candidate_model,
+                user_message,
+                state,
+                anonymizer,
+                skills_text,
+                extra_payload={"reasoning_effort": "low"},
             )
-        contents.append({"role": "user", "parts": fn_responses})
-
-    return "Operação processada pelo motor determinístico.", tools_used, any_updated
+        except Exception as exc:
+            last_exc = exc
+            logger.warning(
+                "Modelo Gemini %s falhou (%s); tentando proximo fallback",
+                candidate_model,
+                type(exc).__name__,
+            )
+    raise last_exc if last_exc is not None else RuntimeError("Falha ao consultar Gemini")
 
 
 def _run_local_deterministic_copilot(user_message: str, state: DossieState) -> tuple[str, list[str], bool]:
@@ -257,7 +264,7 @@ def _run_local_deterministic_copilot(user_message: str, state: DossieState) -> t
                 updated,
             )
 
-    if ("esconder" in low or "ocultar" in low or "desligar" in low) and ("b2b" in low or "cola" in low or "st" in low):
+    if ("esconder" in low or "ocultar" in low or "desligar" in low) and ("b2b" in low or "cola" in low or bool(re.search(r"\bst\b", low))):
         campo = "show_b2b_pricing" if ("b2b" in low or "cola" in low) else "show_icms_st_guardrail"
         res, updated = dispatch_tool("atualizar_editorial", {"campo": campo, "valor": False}, state)
         return (
@@ -266,8 +273,34 @@ def _run_local_deterministic_copilot(user_message: str, state: DossieState) -> t
             updated,
         )
 
-    # 4. Consultar exceções ICMS-ST
-    if "icms" in low or "st" in low or "exce" in low or "ncm" in low or "guardrail" in low:
+    # 3b. Explicar Confiabilidade dos Dados (antes do filtro de ICMS-ST!)
+    if "confiab" in low or "score" in low or ("nota" in low and ("baixa" in low or "baixo" in low or "subir" in low)):
+        st_pct = round(state.inputs.icms_st_sales_share * 100.0)
+        pend_n = state.calculated.ofx_summary.review_item_count
+        pend_pts = min(10, pend_n * 2)
+        score = state.calculated.reliability_score_pct
+        base = 96 if state.inputs.icms_st_sales_share == 0 else 100
+        parts = [
+            f"**Por que a Confiabilidade dos Dados está em {score}%:**",
+            f"• A nota começa em **{base}%** e aplica redutores automáticos apenas onde há risco fiscal ou pendência:",
+        ]
+        if st_pct > 0:
+            parts.append(
+                f"  - **-{st_pct} pontos por ICMS-ST ({st_pct}% das vendas):** esses produtos tiveram imposto recolhido antes na cadeia "
+                f"(por isso notas de revenda com `CST 60` / `CSOSN 500` mostram `ST: R$ 0`) e exigirão levantamento de estoque em 31/12/2026."
+            )
+        if pend_pts > 0:
+            parts.append(
+                f"  - **-{pend_pts} pontos por {pend_n} despesas pendentes no extrato:** cada pendência tira 2 pontos (até 10). "
+                f"Classificá-las na etapa **Classificar Extrato** já faz a pontuação subir."
+            )
+        if st_pct == 0 and pend_pts == 0:
+            parts.append("  - Não há pendências no extrato nem histórico de ICMS-ST reduzindo a pontuação atual.")
+        parts.append("\nOs itens de ICMS-ST ficam separados na aba `Excecoes_ST` do Excel para conferência técnica antes da decisão final.")
+        return "\n".join(parts), ["consultar_excecoes_st", "consultar_auditoria_ofx"], False
+
+    # 4. Consultar exceções ICMS-ST (fronteira de palavra evita falso positivo em "está", "imposto", "custo")
+    if "icms" in low or "substitui" in low or "exce" in low or bool(re.search(r"\b(st|ncm|guardrail)\b", low)):
         res, _ = dispatch_tool("consultar_excecoes_st", {}, state)
         if not res["excecoes"]:
             return (
@@ -276,12 +309,14 @@ def _run_local_deterministic_copilot(user_message: str, state: DossieState) -> t
                 False,
             )
         linhas = "\n".join(
-            f"• NCM `{e['ncm']}` (CST {e['cst']} / CFOP {e['cfop']}): {e['product_desc']} — **{fmt_brl(e['value'])}** (ST: {fmt_brl(e['icms_st_value'])})"
+            f"• NCM `{e['ncm']}` (CST {e['cst']} / CFOP {e['cfop']}): {e['product_desc']} — **{fmt_brl(e['value'])}** (ST destacado: {fmt_brl(e['icms_st_value'])})"
             for e in res["excecoes"]
         )
         return (
             f"**Notas com ICMS-ST ({res['percentual_vendas_st']}% das vendas | Confiabilidade: {res['confiabilidade_pct']}%):**\n"
-            f"{linhas}\n\nTodos esses itens estão separados na aba `Excecoes_ST` do Excel para conferência antes da decisão final.",
+            f"{linhas}\n\n"
+            f"*(Quando o ST destacado aparece como `R$ 0` em `CST 60` ou `CSOSN 500`, significa revenda com imposto já recolhido anteriormente na cadeia.)*\n"
+            f"Todos esses itens estão separados na aba `Excecoes_ST` do Excel para conferência antes da decisão final.",
             ["consultar_excecoes_st"],
             False,
         )
@@ -357,12 +392,14 @@ def handle_copilot_message(user_message: str, state: DossieState) -> tuple[ChatM
     if mode == "llm_openai":
         try:
             reply_text, tools_used, state_updated = _call_openai_chat(user_message, state, anonymizer, skills_text)
-        except Exception:
+        except Exception as exc:
+            logger.warning("Fallback para modo local apos erro em %s: %s", mode, type(exc).__name__)
             reply_text, tools_used, state_updated = _run_local_deterministic_copilot(user_message, state)
     elif mode == "llm_gemini":
         try:
             reply_text, tools_used, state_updated = _call_gemini_chat(user_message, state, anonymizer, skills_text)
-        except Exception:
+        except Exception as exc:
+            logger.warning("Fallback para modo local apos erro em %s: %s", mode, type(exc).__name__)
             reply_text, tools_used, state_updated = _run_local_deterministic_copilot(user_message, state)
     else:
         reply_text, tools_used, state_updated = _run_local_deterministic_copilot(user_message, state)

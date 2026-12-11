@@ -230,66 +230,80 @@ def _try_llm_suggest(
         f"Explicação do contador: {safe_desc}"
     )
 
-    try:
-        if openai_key:
-            model = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
-            body = json.dumps(
+    if openai_key:
+        attempts: list[tuple[str, str, str, dict[str, object]]] = [
+            (
+                "https://api.openai.com/v1/chat/completions",
+                openai_key.strip(),
+                "llm_openai",
                 {
-                    "model": model,
+                    "model": os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
                     "messages": [{"role": "user", "content": prompt}],
                     "response_format": {"type": "json_object"},
                     "temperature": 0.1,
-                }
-            ).encode("utf-8")
+                },
+            )
+        ]
+    else:
+        primary_gemini = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+        gemini_models = list(dict.fromkeys([primary_gemini, "gemini-3.8-flash"]))
+        attempts = [
+            (
+                "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+                gemini_key.strip(),  # type: ignore[union-attr]
+                "llm_gemini",
+                {
+                    "model": cand_model,
+                    "reasoning_effort": "low",
+                    "messages": [{"role": "user", "content": prompt}],
+                    "response_format": {"type": "json_object"},
+                    "temperature": 0.1,
+                },
+            )
+            for cand_model in gemini_models
+        ]
+
+    import logging
+    log = logging.getLogger(__name__)
+    for endpoint, bearer, source, body_dict in attempts:
+        try:
+            body = json.dumps(body_dict).encode("utf-8")
             req = urllib.request.Request(
-                "https://api.openai.com/v1/chat/completions",
+                endpoint,
                 data=body,
-                headers={"Authorization": f"Bearer {openai_key}", "Content-Type": "application/json"},
+                headers={"Authorization": f"Bearer {bearer}", "Content-Type": "application/json"},
                 method="POST",
             )
-            with urllib.request.urlopen(req, timeout=15) as resp:
+            with urllib.request.urlopen(req, timeout=20) as resp:
                 raw_json = json.loads(resp.read().decode("utf-8"))["choices"][0]["message"]["content"]
-            source = "llm_openai"
-        else:
-            model = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={gemini_key}"
-            body = json.dumps(
-                {
-                    "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-                    "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"},
-                }
-            ).encode("utf-8")
-            req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"}, method="POST")
-            with urllib.request.urlopen(req, timeout=15) as resp:
-                parts = json.loads(resp.read().decode("utf-8"))["candidates"][0]["content"]["parts"]
-            raw_json = "".join(p.get("text", "") for p in parts)
-            source = "llm_gemini"
 
-        parsed = json.loads(raw_json)
-        dec = parsed["suggested_decision"]
-        if dec not in ("confirmar", "descartar", "pendente"):
-            return None
-        conf = parsed.get("confidence", "media")
-        if conf not in ("alta", "media", "baixa"):
-            conf = "media"
-        grp = anonymizer.deanonymize_text(str(parsed.get("suggested_group_label", item.group_label)))[:70]
-        reason = anonymizer.deanonymize_text(str(parsed.get("legal_reason", "")))[:220]
-        caveat = anonymizer.deanonymize_text(str(parsed.get("caveat", "")))[:200]
-        if not reason:
-            return None
-        return OfxClassificationSuggestion(
-            item_id=item.id,
-            suggested_decision=dec,
-            suggested_label=_DECISION_LABELS[dec],
-            suggested_group_label=grp or item.group_label[:70],
-            legal_reason=reason,
-            confidence=conf,
-            caveat=caveat or "Validar documento fiscal correspondente.",
-            estimated_credit_2027_delta=_compute_delta_2027(state, item, dec),
-            ai_source=source,
-        )
-    except Exception:
-        return None
+            cleaned_json = re.sub(r"^```(?:json)?\s*|\s*```$", "", (raw_json or "").strip())
+            parsed = json.loads(cleaned_json)
+            dec = parsed["suggested_decision"]
+            if dec not in ("confirmar", "descartar", "pendente"):
+                continue
+            conf = parsed.get("confidence", "media")
+            if conf not in ("alta", "media", "baixa"):
+                conf = "media"
+            grp = anonymizer.deanonymize_text(str(parsed.get("suggested_group_label", item.group_label)))[:70]
+            reason = anonymizer.deanonymize_text(str(parsed.get("legal_reason", "")))[:220]
+            caveat = anonymizer.deanonymize_text(str(parsed.get("caveat", "")))[:200]
+            if not reason:
+                continue
+            return OfxClassificationSuggestion(
+                item_id=item.id,
+                suggested_decision=dec,
+                suggested_label=_DECISION_LABELS[dec],
+                suggested_group_label=grp or item.group_label[:70],
+                legal_reason=reason,
+                confidence=conf,
+                caveat=caveat or "Validar documento fiscal correspondente.",
+                estimated_credit_2027_delta=_compute_delta_2027(state, item, dec),
+                ai_source=source,
+            )
+        except Exception as exc:
+            log.warning("Fallback em ofx_classifier (%s / %s)", body_dict.get("model"), type(exc).__name__)
+    return None
 
 
 def suggest_ofx_item_classification(

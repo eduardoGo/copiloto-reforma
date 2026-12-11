@@ -129,6 +129,7 @@ class LgpdAnonymizer:
                 "annual_payroll": state.inputs.annual_payroll,
                 "cmv_total": state.inputs.cmv_total,
                 "lair_annual": state.inputs.lair_annual,
+                "icms_st_sales_share": state.inputs.icms_st_sales_share,
                 "ofx_items": [item.model_dump() for item in state.inputs.ofx_items],
                 "simples_suppliers": [s.model_dump() for s in state.inputs.simples_suppliers],
                 "icms_st_exceptions": [e.model_dump() for e in state.inputs.icms_st_exceptions],

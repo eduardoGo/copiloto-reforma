@@ -533,7 +533,10 @@ function renderSuggestionCard(sug) {
   pill.textContent = sug.suggested_label;
 
   const confMap = { alta: "Confiança alta", media: "Confiança média", baixa: "Precisa de mais detalhes" };
-  el("sugConfidence").textContent = confMap[sug.confidence] || sug.confidence;
+  const sourceMap = { llm_gemini: "Gemini", llm_openai: "IA", local_assist: "Regras LC 214" };
+  const confText = confMap[sug.confidence] || sug.confidence;
+  const srcText = sourceMap[sug.ai_source] || sug.ai_source;
+  el("sugConfidence").textContent = `${confText} · ${srcText}`;
   el("sugGroupLabel").textContent = sug.suggested_group_label;
   el("sugLegalReason").textContent = sug.legal_reason;
   el("sugCaveat").textContent = sug.caveat;
@@ -858,7 +861,12 @@ async function init() {
   goToStep(1);
   try {
     const health = await apiJson("/api/health");
-    el("aiModeBadge").textContent = health.ai_mode === "local_deterministic" ? "Online" : "IA Conectada";
+    const modeMap = {
+      llm_gemini: "IA Conectada (Gemini)",
+      llm_openai: "IA Conectada",
+      local_deterministic: "Modo Local",
+    };
+    el("aiModeBadge").textContent = modeMap[health.ai_mode] || "Online";
     await loadDemo("caso1");
   } catch (err) {
     setStatus(`Erro ao iniciar: ${err.message}`);

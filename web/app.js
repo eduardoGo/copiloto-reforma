@@ -1,6 +1,10 @@
 let currentState = null;
 let previewShadowRoot = null;
 let currentZoomMode = "fit";
+let currentStep = 1;
+let currentOfxFilter = "all";
+let selectedOfxItemId = null;
+let pendingSuggestion = null;
 
 const el = (id) => document.getElementById(id);
 
@@ -65,15 +69,29 @@ async function downloadBlob(url, fallbackFilename) {
   }
 }
 
+function goToStep(step) {
+  currentStep = Number(step);
+  document.querySelectorAll(".step-btn").forEach((b) => {
+    b.classList.toggle("active", Number(b.dataset.step) === currentStep);
+  });
+  document.querySelectorAll(".screen").forEach((s) => {
+    s.classList.toggle("active", s.id === `screen-${currentStep}`);
+  });
+  if (currentStep === 3) {
+    requestAnimationFrame(() => applyPreviewScale());
+  }
+}
+
 function applyPreviewScale() {
   const stage = el("previewStage");
   const wrap = el("previewScaleWrap");
   const host = el("previewShadowHost");
   if (!stage || !wrap || !host || !previewShadowRoot) return;
+  if (currentStep !== 3 || stage.clientWidth === 0) return;
+
   const pagesBox = previewShadowRoot.querySelector(".pages-container");
   if (!pagesBox) return;
 
-  // Mede tamanho natural do relatório antes de aplicar escala
   const rawWidth = Math.max(pagesBox.scrollWidth || 822, 822);
   const rawHeight = pagesBox.scrollHeight || 2280;
   const available = Math.max(360, stage.clientWidth - 28);
@@ -133,6 +151,65 @@ function syncClientSelect(state) {
   sel.value = optVal;
 }
 
+function getDefaultSelectedItemId(state) {
+  const items = state.inputs.ofx_items || [];
+  if (selectedOfxItemId && items.some((it) => it.id === selectedOfxItemId && it.status !== "conciliado_xml")) {
+    return selectedOfxItemId;
+  }
+  const firstPending = items.find((it) => !it.active && it.status === "revisao");
+  if (firstPending) return firstPending.id;
+  const firstEditable = items.find((it) => it.status !== "conciliado_xml");
+  return firstEditable ? firstEditable.id : null;
+}
+
+function hideSuggestionCard() {
+  pendingSuggestion = null;
+  el("suggestionResult").classList.add("hidden");
+}
+
+function renderSelectedClassifierItem(state) {
+  const box = el("selectedOfxBox");
+  const btnAsk = el("btnAskSuggestion");
+  const item = (state.inputs.ofx_items || []).find((it) => it.id === selectedOfxItemId);
+  if (!item) {
+    box.innerHTML = "Nenhuma despesa editável selecionada na lista ao lado.";
+    btnAsk.disabled = true;
+    return;
+  }
+  btnAsk.disabled = item.status === "conciliado_xml";
+
+  let statusLabel = "Fora do cálculo (R$ 0)";
+  if (item.status === "conciliado_xml") statusLabel = "Já na Nota Fiscal · R$ 0 extra";
+  else if (item.active) statusLabel = item.decision_source === "contador" ? "Confirmada pelo contador" : "Elegível (regra geral)";
+  else if (item.status === "revisao") statusLabel = "Pendente · R$ 0 no cálculo";
+
+  box.innerHTML = `
+    <div style="display:flex;justify-content:space-between;gap:8px;align-items:center;margin-bottom:4px;">
+      <strong>${esc(item.group_label)}</strong>
+      <strong>${fmtBRL(item.annual_amount)}/ano</strong>
+    </div>
+    <div style="color:#334155;margin-bottom:4px;">📅 ${esc(item.date)} · ${esc(item.raw_description)}</div>
+    <div style="color:#64748b;font-size:11px;"><strong>Status atual:</strong> ${esc(statusLabel)} — ${esc(item.legal_reason)}</div>
+  `;
+}
+
+function selectOfxItem(itemId, focusInput = false) {
+  if (!currentState) return;
+  const item = (currentState.inputs.ofx_items || []).find((it) => it.id === itemId);
+  if (!item) return;
+  if (selectedOfxItemId !== itemId) {
+    hideSuggestionCard();
+  }
+  selectedOfxItemId = itemId;
+  document.querySelectorAll(".ofx-item").forEach((card) => {
+    card.classList.toggle("selected", card.dataset.ofxCardId === itemId);
+  });
+  renderSelectedClassifierItem(currentState);
+  if (focusInput && item.status !== "conciliado_xml") {
+    el("classifyNoteInput").focus();
+  }
+}
+
 async function sendOfxDecision(itemId, bodyPayload, onError) {
   setStatus("Recalculando relatório...");
   try {
@@ -141,6 +218,7 @@ async function sendOfxDecision(itemId, bodyPayload, onError) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(bodyPayload),
     });
+    selectedOfxItemId = itemId;
     renderStateToControls(updated);
     setStatus(`Relatório atualizado — Crédito 2027: ${fmtBRL(updated.calculated.ofx_summary.credit_2027_annual)}/ano`);
   } catch (err) {
@@ -153,9 +231,10 @@ async function sendOfxDecision(itemId, bodyPayload, onError) {
 function renderOfxGroups(state) {
   const list = el("ofxList");
   list.innerHTML = "";
+  const rate2027 = Number(state.inputs.cbs_rate_2027 || 0.105);
 
-  const included = [];
   const waiting = [];
+  const included = [];
   const discardedOrUnchecked = [];
   const matchedXml = [];
 
@@ -170,6 +249,11 @@ function renderOfxGroups(state) {
       discardedOrUnchecked.push(item);
     }
   }
+
+  const showPending = currentOfxFilter === "all" || currentOfxFilter === "pending";
+  const showIncluded = currentOfxFilter === "all" || currentOfxFilter === "included";
+  const showDiscarded = currentOfxFilter === "all" || currentOfxFilter === "discarded";
+  const showMatched = currentOfxFilter === "all";
 
   const addSection = (title, note, items, mode, badgeResolver) => {
     if (!items.length) return;
@@ -188,9 +272,13 @@ function renderOfxGroups(state) {
     for (const item of items) {
       const [badgeText, badgeCls] = badgeResolver(item);
       const card = document.createElement("div");
-      card.className = `ofx-item ${item.active ? "" : "discarded"}`;
+      const isSelected = item.id === selectedOfxItemId;
+      card.className = `ofx-item ${item.active ? "" : "discarded"} ${isSelected ? "selected" : ""}`;
+      card.dataset.ofxCardId = item.id;
       const showCheckbox = mode === "checkbox";
       const showDecisionButtons = mode === "buttons";
+      const canAskAi = item.status !== "conciliado_xml";
+      const cred27 = Math.round(item.annual_amount * rate2027);
 
       card.innerHTML = `
         <div class="ofx-item-top">
@@ -198,21 +286,42 @@ function renderOfxGroups(state) {
             ${showCheckbox ? `<input type="checkbox" ${item.active ? "checked" : ""} data-ofx-id="${esc(item.id)}" />` : ""}
             <span>${esc(item.group_label)}</span>
           </label>
-          <span class="ofx-amount">${fmtBRL(item.annual_amount)}</span>
+          <div class="ofx-amounts-col">
+            <span class="ofx-amount">${fmtBRL(item.annual_amount)}/ano</span>
+            <span class="ofx-credit-mini ${item.active ? "" : "zero"}">
+              ${item.active ? `+${fmtBRL(cred27)}/ano em 27` : "R$ 0 em 27"}
+            </span>
+          </div>
+        </div>
+        <div class="ofx-bank-raw">
+          <span>📅 ${esc(item.date)} · <strong>Banco:</strong> ${esc(item.raw_description)}</span>
+          <code class="ofx-raw-tag">${esc(item.pattern_tag)}</code>
         </div>
         <div class="ofx-meta">
           <span class="ofx-status ${badgeCls}">${esc(badgeText)}</span>
           ${esc(item.legal_reason)}
         </div>
+        ${item.accountant_note ? `<div class="ofx-accountant-note">Obs. contador: "${esc(item.accountant_note)}"</div>` : ""}
         ${
-          showDecisionButtons
+          canAskAi
             ? `<div class="ofx-actions">
-                 <button type="button" class="btn-ofx-confirm" data-ofx-action="confirmar">Confirmar c/ NF</button>
-                 <button type="button" class="btn-ofx-discard" data-ofx-action="descartar">Descartar (R$ 0)</button>
+                 ${
+                   showDecisionButtons
+                     ? `<button type="button" class="btn-ofx-confirm" data-ofx-action="confirmar">Confirmar c/ NF</button>
+                        <button type="button" class="btn-ofx-discard" data-ofx-action="descartar">Descartar (R$ 0)</button>`
+                     : ""
+                 }
+                 <button type="button" class="btn-ofx-ai" data-ofx-action="ask_ai">Pedir sugestão da IA</button>
                </div>`
             : ""
         }
       `;
+
+      card.addEventListener("click", (e) => {
+        if (e.target.closest("button") || e.target.tagName === "INPUT") return;
+        selectOfxItem(item.id, false);
+      });
+
       const chk = card.querySelector("input[type='checkbox']");
       if (chk) {
         chk.addEventListener("change", async (e) => {
@@ -223,46 +332,62 @@ function renderOfxGroups(state) {
           });
         });
       }
-      if (showDecisionButtons) {
-        const btnConfirm = card.querySelector("[data-ofx-action='confirmar']");
-        const btnDiscard = card.querySelector("[data-ofx-action='descartar']");
-        if (btnConfirm) {
-          btnConfirm.addEventListener("click", () => sendOfxDecision(item.id, { decision: "confirmar" }));
-        }
-        if (btnDiscard) {
-          btnDiscard.addEventListener("click", () => sendOfxDecision(item.id, { decision: "descartar" }));
-        }
+
+      const btnConfirm = card.querySelector("[data-ofx-action='confirmar']");
+      if (btnConfirm) {
+        btnConfirm.addEventListener("click", () => sendOfxDecision(item.id, { decision: "confirmar" }));
       }
+      const btnDiscard = card.querySelector("[data-ofx-action='descartar']");
+      if (btnDiscard) {
+        btnDiscard.addEventListener("click", () => sendOfxDecision(item.id, { decision: "descartar" }));
+      }
+      const btnAsk = card.querySelector("[data-ofx-action='ask_ai']");
+      if (btnAsk) {
+        btnAsk.addEventListener("click", () => selectOfxItem(item.id, true));
+      }
+
       list.appendChild(card);
     }
   };
 
-  addSection("Incluídas no cálculo", "", included, "checkbox", (item) =>
-    item.decision_source === "contador" || item.status !== "elegivel"
-      ? ["Confirmada pelo contador", "manual"]
-      : ["Elegível (regra geral)", "included"]
-  );
-  addSection(
-    "Aguardando confirmação (R$ 0 no cálculo)",
-    "Ainda não entram no total nem no PDF. Escolha confirmar ou descartar:",
-    waiting,
-    "buttons",
-    () => ["Pendente · R$ 0 no cálculo", "review"]
-  );
-  addSection(
-    "Fora do cálculo (R$ 0)",
-    "Não geram crédito no relatório (regra geral ou descartadas por você):",
-    discardedOrUnchecked,
-    "checkbox",
-    (item) => (item.status === "elegivel" ? ["Fora do cálculo (R$ 0)", "discarded"] : ["Descartada (R$ 0)", "discarded"])
-  );
-  addSection(
-    "Já estão em Nota Fiscal",
-    "Bloqueadas para não somar duas vezes:",
-    matchedXml,
-    "none",
-    () => ["Já na Nota Fiscal · R$ 0 extra", "matched"]
-  );
+  if (showPending) {
+    addSection(
+      "Aguardando confirmação (R$ 0 no cálculo)",
+      "Ainda não entram no total nem no PDF. Escolha confirmar, descartar ou peça sugestão à IA:",
+      waiting,
+      "buttons",
+      () => ["Pendente · R$ 0 no cálculo", "review"]
+    );
+  }
+  if (showIncluded) {
+    addSection("Incluídas no cálculo", "", included, "checkbox", (item) =>
+      item.decision_source === "contador" || item.status !== "elegivel"
+        ? ["Confirmada pelo contador", "manual"]
+        : ["Elegível (regra geral)", "included"]
+    );
+  }
+  if (showDiscarded) {
+    addSection(
+      "Fora do cálculo (R$ 0)",
+      "Não geram crédito no relatório (regra geral ou descartadas por você):",
+      discardedOrUnchecked,
+      "checkbox",
+      (item) => (item.status === "elegivel" ? ["Fora do cálculo (R$ 0)", "discarded"] : ["Descartada (R$ 0)", "discarded"])
+    );
+  }
+  if (showMatched) {
+    addSection(
+      "Já estão em Nota Fiscal",
+      "Bloqueadas para não somar duas vezes:",
+      matchedXml,
+      "none",
+      () => ["Já na Nota Fiscal · R$ 0 extra", "matched"]
+    );
+  }
+
+  if (!list.children.length) {
+    list.innerHTML = `<div class="selected-ofx-box">Nenhum lançamento neste filtro.</div>`;
+  }
 }
 
 function renderStateToControls(state) {
@@ -270,14 +395,40 @@ function renderStateToControls(state) {
   el("toggleLgpd").checked = Boolean(state.inputs.anonymization_active);
   syncClientSelect(state);
 
-  el("ofxTotalDisplay").textContent = `${fmtBRL(state.calculated.ofx_summary.eligible_total_annual)}/ano`;
-  el("ofxCredit27Display").textContent = `${fmtBRL(state.calculated.ofx_summary.credit_2027_annual)}/ano`;
+  const ofxSum = state.calculated.ofx_summary;
+  const kpi0 = state.calculated.kpis[0] || { label: "Economia em 2027", value_formatted: "—", subtext: "" };
+  const pendN = ofxSum.pending_item_count || 0;
+  const pendTot = fmtBRL(ofxSum.pending_total_annual);
+  const pendC27 = fmtBRL(ofxSum.pending_credit_2027_annual);
+
+  // Stepper badge
+  const stepBadge = el("step2Badge");
+  if (pendN > 0) {
+    stepBadge.textContent = `${pendN} pendentes`;
+    stepBadge.classList.remove("clear");
+  } else {
+    stepBadge.textContent = "Tudo revisado";
+    stepBadge.classList.add("clear");
+  }
+
+  // Screen 1 current analysis summary
+  el("s1ClientName").textContent = state.inputs.client_name;
+  el("s1DataBase").textContent = state.inputs.data_base_label;
+  el("s1Eco27").textContent = kpi0.value_formatted;
+  el("s1PendingCount").textContent = pendN > 0 ? `${pendN} itens (${pendTot}/ano)` : "Nenhum item pendente";
+
+  // Screen 2 impact strip + banner
+  el("s2EconomyLabel").textContent = kpi0.label;
+  el("s2Economy27").textContent = kpi0.value_formatted;
+  el("s2EconomySub").textContent = kpi0.subtext;
+  el("ofxTotalDisplay").textContent = `${fmtBRL(ofxSum.eligible_total_annual)}/ano`;
+  el("ofxCredit27Display").textContent = `${fmtBRL(ofxSum.credit_2027_annual)}/ano`;
+  el("s2PendingDisplay").textContent = `${pendN} ${pendN === 1 ? "item" : "itens"}`;
+  el("s2PendingPotential").textContent = pendN > 0 ? `${pendTot}/ano (até +${pendC27} em 27)` : "tudo classificado";
+
   const pendingBanner = el("pendingAlertBanner");
   if (pendingBanner) {
-    const pendN = state.calculated.ofx_summary.pending_item_count || 0;
     if (pendN > 0) {
-      const pendTot = fmtBRL(state.calculated.ofx_summary.pending_total_annual);
-      const pendC27 = fmtBRL(state.calculated.ofx_summary.pending_credit_2027_annual);
       pendingBanner.classList.remove("hidden");
       pendingBanner.innerHTML = `<strong>${pendN} itens pendentes (${pendTot}/ano) contam R$ 0 no relatório hoje.</strong> Confirmar com NF pode somar até <strong>+${pendC27}/ano</strong> em 2027.`;
     } else {
@@ -285,15 +436,17 @@ function renderStateToControls(state) {
       pendingBanner.innerHTML = "";
     }
   }
-  renderOfxGroups(state);
 
-  // Branding
+  selectedOfxItemId = getDefaultSelectedItemId(state);
+  renderOfxGroups(state);
+  renderSelectedClassifierItem(state);
+
+  // Branding & Editorial on Screen 3
   el("inputOfficeName").value = state.branding.office_name;
   el("inputLogoInitials").value = state.branding.logo_initials;
   el("inputPrimaryColor").value = state.branding.primary_color;
   el("inputAccentColor").value = state.branding.accent_color;
 
-  // Editorial & toggles
   el("inputVerdictTitle").value = state.editorial.verdict_title;
   el("inputVerdictDesc").value = state.editorial.verdict_desc;
   el("inputStep1Title").value = state.editorial.action_steps[0].title;
@@ -343,18 +496,53 @@ function renderChatHistory(history) {
   feed.scrollTop = feed.scrollHeight;
 }
 
-async function loadDemo(caseId) {
+function renderSuggestionCard(sug) {
+  pendingSuggestion = sug;
+  const card = el("suggestionResult");
+  card.classList.remove("hidden");
+
+  const pill = el("sugDecisionLabel");
+  pill.className = `sug-pill ${sug.suggested_decision}`;
+  pill.textContent = sug.suggested_label;
+
+  const confMap = { alta: "Confiança alta", media: "Confiança média", baixa: "Precisa de mais detalhes" };
+  el("sugConfidence").textContent = confMap[sug.confidence] || sug.confidence;
+  el("sugGroupLabel").textContent = sug.suggested_group_label;
+  el("sugLegalReason").textContent = sug.legal_reason;
+  el("sugCaveat").textContent = sug.caveat;
+
+  const delta = Number(sug.estimated_credit_2027_delta || 0);
+  if (delta > 0) {
+    el("sugImpact27").textContent = `Se você aplicar: soma +${fmtBRL(delta)}/ano em créditos de 2027 (nada alterado ainda).`;
+  } else if (delta < 0) {
+    el("sugImpact27").textContent = `Se você aplicar: retira ${fmtBRL(Math.abs(delta))}/ano dos créditos de 2027 (nada alterado ainda).`;
+  } else {
+    el("sugImpact27").textContent = "Se você aplicar: mantém R$ 0 em créditos de 2027 e registra a justificativa.";
+  }
+
+  const applyBtn = el("btnApplySuggestion");
+  applyBtn.textContent = "Aplicar sugestão";
+  applyBtn.disabled = false;
+}
+
+async function loadDemo(caseId, targetStep = null) {
   setStatus("Carregando exemplo...");
+  hideSuggestionCard();
+  selectedOfxItemId = null;
   const state = await apiJson(`/api/dossiers/demo/${caseId}`, { method: "POST" });
   renderStateToControls(state);
   setStatus(`Pronto · ${state.inputs.client_name}`);
+  if (targetStep) goToStep(targetStep);
 }
 
-async function loadDossierById(id) {
+async function loadDossierById(id, targetStep = null) {
   setStatus("Carregando relatório...");
+  hideSuggestionCard();
+  selectedOfxItemId = null;
   const state = await apiJson(`/api/dossiers/${id}`);
   renderStateToControls(state);
   setStatus(`Pronto · ${state.inputs.client_name}`);
+  if (targetStep) goToStep(targetStep);
 }
 
 async function sendChatMessage(message) {
@@ -377,14 +565,36 @@ async function sendChatMessage(message) {
 }
 
 function bindEvents() {
-  document.querySelectorAll(".tab-btn").forEach((btn) => {
+  // Stepper navigation
+  document.querySelectorAll(".step-btn").forEach((btn) => {
+    btn.addEventListener("click", () => goToStep(Number(btn.dataset.step)));
+  });
+  el("btnS1GoStep2").addEventListener("click", () => goToStep(2));
+  el("btnS1GoStep3").addEventListener("click", () => goToStep(3));
+  el("btnGoStep3").addEventListener("click", () => goToStep(3));
+  el("btnBackStep2").addEventListener("click", () => goToStep(2));
+
+  // Screen 3 right tabs
+  document.querySelectorAll("[data-s3tab]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      document.querySelectorAll(".tab-btn, .tab-content").forEach((x) => x.classList.remove("active"));
+      document.querySelectorAll("[data-s3tab]").forEach((x) => x.classList.remove("active"));
+      document.querySelectorAll("#screen-3 .tab-content").forEach((x) => x.classList.remove("active"));
       btn.classList.add("active");
-      el(`tab-${btn.dataset.tab}`).classList.add("active");
+      el(`s3-tab-${btn.dataset.s3tab}`).classList.add("active");
     });
   });
 
+  // OFX filter pills
+  document.querySelectorAll("#ofxFilterBar .filter-pill").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("#ofxFilterBar .filter-pill").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      currentOfxFilter = btn.dataset.filter;
+      if (currentState) renderOfxGroups(currentState);
+    });
+  });
+
+  // Quick client selector & exports
   el("clientSelect").addEventListener("change", (e) => {
     const val = e.target.value;
     if (val.startsWith("demo:")) {
@@ -393,6 +603,8 @@ function bindEvents() {
       loadDossierById(val.split(":")[1]);
     }
   });
+  el("btnLoadCaso1").addEventListener("click", () => loadDemo("caso1", 2));
+  el("btnLoadCaso2").addEventListener("click", () => loadDemo("caso2", 2));
 
   el("btnDownloadPdf").addEventListener("click", () => {
     if (currentState) downloadBlob(`/api/dossiers/${currentState.id}/export.pdf`, "Relatorio_Reforma.pdf");
@@ -411,7 +623,71 @@ function bindEvents() {
     renderStateToControls(updated);
   });
 
-  document.querySelectorAll(".preset-chip").forEach((chip) => {
+  // Screen 2 Classifier Assistant
+  document.querySelectorAll(".classify-chip").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      el("classifyNoteInput").value = chip.dataset.desc || "";
+      el("classifyNoteInput").focus();
+    });
+  });
+
+  el("classifyForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!currentState || !selectedOfxItemId) return;
+    const desc = el("classifyNoteInput").value.trim();
+    if (desc.length < 2) {
+      alert("Descreva em poucas palavras do que se trata esta despesa.");
+      return;
+    }
+    setStatus("Gerando sugestão (sem alterar o relatório)...");
+    try {
+      const sug = await apiJson(`/api/dossiers/${currentState.id}/ofx/${selectedOfxItemId}/suggest`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ accountant_description: desc }),
+      });
+      renderSuggestionCard(sug);
+      setStatus("Sugestão pronta — clique em Aplicar sugestão se concordar.");
+    } catch (err) {
+      alert(err.message);
+      setStatus("Não foi possível gerar sugestão.");
+    }
+  });
+
+  el("btnApplySuggestion").addEventListener("click", async () => {
+    if (!currentState || !pendingSuggestion) return;
+    const note = el("classifyNoteInput").value.trim();
+    const sug = pendingSuggestion;
+    setStatus("Aplicando classificação escolhida...");
+    try {
+      const updated = await apiJson(`/api/dossiers/${currentState.id}/ofx/${sug.item_id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          decision: sug.suggested_decision,
+          group_label: sug.suggested_group_label,
+          legal_reason: sug.legal_reason,
+          accountant_note: note || null,
+        }),
+      });
+      hideSuggestionCard();
+      el("classifyNoteInput").value = "";
+      selectedOfxItemId = null; // avança para o próximo pendente automaticamente
+      renderStateToControls(updated);
+      setStatus(`Classificação aplicada — Crédito 2027: ${fmtBRL(updated.calculated.ofx_summary.credit_2027_annual)}/ano`);
+    } catch (err) {
+      alert(err.message);
+      setStatus("Falha ao aplicar sugestão.");
+    }
+  });
+
+  el("btnDismissSuggestion").addEventListener("click", () => {
+    hideSuggestionCard();
+    setStatus("Sugestão ignorada — relatório mantido sem alteração.");
+  });
+
+  // Screen 3 Branding & Editorial
+  document.querySelectorAll(".brand-preset-chip").forEach((chip) => {
     chip.addEventListener("click", () => {
       el("inputPrimaryColor").value = chip.dataset.primary;
       el("inputAccentColor").value = chip.dataset.accent;
@@ -474,6 +750,7 @@ function bindEvents() {
     }
   });
 
+  // Screen 3 Chat & Preview Zoom
   document.querySelectorAll(".quick-btn").forEach((btn) => {
     btn.addEventListener("click", () => sendChatMessage(btn.dataset.prompt));
   });
@@ -492,10 +769,7 @@ function bindEvents() {
   });
   window.addEventListener("resize", applyPreviewScale);
 
-  // Upload Modal
-  el("btnOpenUpload").addEventListener("click", () => el("uploadModal").classList.remove("hidden"));
-  el("btnCloseUpload").addEventListener("click", () => el("uploadModal").classList.add("hidden"));
-  el("btnCancelUpload").addEventListener("click", () => el("uploadModal").classList.add("hidden"));
+  // Screen 1 Upload & Public Samples
   el("btnDownloadSamplesZip").addEventListener("click", () => {
     downloadBlob("/api/public-samples/download.zip", "pacote_arquivos_publicos_br.zip");
   });
@@ -506,17 +780,18 @@ function bindEvents() {
       const res = await apiJson(`/api/dossiers/from-public-samples?anonymization_active=${lgpd}`, {
         method: "POST",
       });
-      el("uploadModal").classList.add("hidden");
+      hideSuggestionCard();
+      selectedOfxItemId = null;
       renderStateToControls(res.state);
       const skipNote = res.skipped_files.length ? ` · ${res.skipped_files.length} evento ignorado` : "";
-      setStatus(
-        `Pronto: ${res.processed_xmls.length} XMLs + ${res.processed_ofx.length} extratos${skipNote}`
-      );
+      setStatus(`Pronto: ${res.processed_xmls.length} XMLs + ${res.processed_ofx.length} extratos${skipNote}`);
+      goToStep(2);
     } catch (err) {
       alert(err.message);
       setStatus("Falha ao processar arquivos públicos.");
     }
   });
+
   el("uploadForm").addEventListener("submit", async (e) => {
     e.preventDefault();
     const formData = new FormData();
@@ -539,9 +814,11 @@ function bindEvents() {
     setStatus("Processando arquivos...");
     try {
       const created = await apiJson("/api/dossiers/upload", { method: "POST", body: formData });
-      el("uploadModal").classList.add("hidden");
+      hideSuggestionCard();
+      selectedOfxItemId = null;
       renderStateToControls(created);
       setStatus(`Relatório gerado para ${created.inputs.client_name}!`);
+      goToStep(2);
     } catch (err) {
       alert(err.message);
       setStatus("Falha ao processar arquivos.");
@@ -551,6 +828,7 @@ function bindEvents() {
 
 async function init() {
   bindEvents();
+  goToStep(1);
   try {
     const health = await apiJson("/api/health");
     el("aiModeBadge").textContent = health.ai_mode === "local_deterministic" ? "Online" : "IA Conectada";

@@ -12,6 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from app.ai.copilot import get_ai_mode, handle_copilot_message
+from app.ai.ofx_classifier import suggest_ofx_item_classification
 from app.engine.demos import build_demo_caso1, build_demo_caso2
 from app.engine.ofx_reconciler import reconcile_ofx_with_xmls
 from app.engine.tax_engine import calculate_dossier, generate_default_editorial
@@ -23,6 +24,7 @@ from app.models.dossie_state import (
     DossieState,
     EditorialConfig,
     OfficeBranding,
+    OfxClassificationSuggestion,
     SimplesSupplierItem,
     now_iso,
 )
@@ -51,6 +53,12 @@ class OfxTogglePayload(BaseModel):
     active: Optional[bool] = None
     decision: Optional[Literal["confirmar", "descartar", "pendente"]] = None
     legal_reason: Optional[str] = Field(default=None, max_length=220)
+    group_label: Optional[str] = Field(default=None, min_length=1, max_length=70)
+    accountant_note: Optional[str] = Field(default=None, max_length=220)
+
+
+class OfxSuggestPayload(BaseModel):
+    accountant_description: str = Field(..., min_length=2, max_length=500)
 
 
 class AnonymizationTogglePayload(BaseModel):
@@ -373,6 +381,7 @@ def toggle_ofx_item(dossier_id: str, item_id: str, payload: OfxTogglePayload) ->
     found = False
     for item in state.inputs.ofx_items:
         if item.id == item_id:
+            old_reason_low = item.legal_reason.lower()
             if payload.decision == "confirmar" or (payload.decision is None and payload.active is True):
                 if item.status == "conciliado_xml":
                     raise HTTPException(
@@ -381,6 +390,21 @@ def toggle_ofx_item(dossier_id: str, item_id: str, payload: OfxTogglePayload) ->
                     )
                 item.active = True
                 item.decision_source = "contador"
+                if payload.legal_reason is None and (
+                    item.status in ("revisao", "descartado")
+                    or "aguardando confirmação" in old_reason_low
+                    or "descartada pelo contador" in old_reason_low
+                    or "retirada do cálculo" in old_reason_low
+                    or "devolvida para revisão" in old_reason_low
+                ):
+                    item.legal_reason = (
+                        "Confirmada pelo contador como despesa operacional com NF válida — gera crédito na apuração."
+                    )
+                if payload.group_label is None and (
+                    item.group_label == "Pagamentos sem nota a confirmar"
+                    or item.group_label.startswith("Descartada: ")
+                ):
+                    item.group_label = f"Confirmada: {item.raw_description[:42]}"[:70]
             elif payload.decision == "descartar":
                 if item.status == "conciliado_xml":
                     raise HTTPException(
@@ -390,6 +414,13 @@ def toggle_ofx_item(dossier_id: str, item_id: str, payload: OfxTogglePayload) ->
                 item.active = False
                 item.status = "descartado"
                 item.decision_source = "contador"
+                if payload.legal_reason is None:
+                    item.legal_reason = "Descartada pelo contador — fora do cálculo de créditos (R$ 0)."
+                if payload.group_label is None and (
+                    item.group_label == "Pagamentos sem nota a confirmar"
+                    or item.group_label.startswith("Confirmada: ")
+                ):
+                    item.group_label = f"Descartada: {item.raw_description[:42]}"[:70]
             elif payload.decision == "pendente":
                 if item.status == "conciliado_xml":
                     raise HTTPException(
@@ -399,12 +430,27 @@ def toggle_ofx_item(dossier_id: str, item_id: str, payload: OfxTogglePayload) ->
                 item.active = False
                 item.status = "revisao"
                 item.decision_source = "contador"
+                if payload.legal_reason is None:
+                    item.legal_reason = "Devolvida para revisão — fora do cálculo (R$ 0) até nova confirmação."
+                if payload.group_label is None and (
+                    item.group_label.startswith("Confirmada: ") or item.group_label.startswith("Descartada: ")
+                ):
+                    item.group_label = "Pagamentos sem nota a confirmar"
             else:
                 item.active = False
                 item.decision_source = "contador"
+                if payload.legal_reason is None and (
+                    "confirmada pelo contador" in old_reason_low
+                    or "aguardando confirmação" in old_reason_low
+                ):
+                    item.legal_reason = "Retirada do cálculo pelo contador (R$ 0 no relatório)."
 
+            if payload.group_label is not None:
+                item.group_label = payload.group_label.strip()[:70]
             if payload.legal_reason is not None:
-                item.legal_reason = payload.legal_reason
+                item.legal_reason = payload.legal_reason.strip()[:220]
+            if payload.accountant_note is not None:
+                item.accountant_note = payload.accountant_note.strip()[:220] or None
             found = True
             break
     if not found:
@@ -417,6 +463,20 @@ def toggle_ofx_item(dossier_id: str, item_id: str, payload: OfxTogglePayload) ->
         state.editorial = new_ed
     state.updated_at = now_iso()
     return _get_storage().save_dossier(state)
+
+
+@app.post("/api/dossiers/{dossier_id}/ofx/{item_id}/suggest", response_model=OfxClassificationSuggestion)
+def suggest_ofx_item(dossier_id: str, item_id: str, payload: OfxSuggestPayload) -> OfxClassificationSuggestion:
+    state = _require_dossier(dossier_id)
+    target = next((it for it in state.inputs.ofx_items if it.id == item_id), None)
+    if target is None:
+        raise HTTPException(status_code=404, detail=f"Item do extrato '{item_id}' não encontrado.")
+    if target.status == "conciliado_xml":
+        raise HTTPException(
+            status_code=400,
+            detail="Despesa já vinculada a Nota Fiscal está bloqueada e não precisa de classificação.",
+        )
+    return suggest_ofx_item_classification(state, target, payload.accountant_description)
 
 
 @app.post("/api/dossiers/{dossier_id}/chat")

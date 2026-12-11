@@ -103,6 +103,11 @@ def export_dossier_excel(state: DossieState) -> bytes:
     for item in inp.ofx_items:
         c27 = round(item.annual_amount * inp.cbs_rate_2027, 2) if item.active else 0.0
         c33 = round(item.annual_amount * inp.iva_rate_2033, 2) if item.active else 0.0
+        reason_text = (
+            f"{item.legal_reason} | Obs. contador: {item.accountant_note}"
+            if item.accountant_note
+            else item.legal_reason
+        )
         ws3.append([
             item.id,
             item.date,
@@ -114,7 +119,7 @@ def export_dossier_excel(state: DossieState) -> bytes:
             "Sim" if item.active else "Não",
             c27,
             c33,
-            item.legal_reason,
+            reason_text,
         ])
     _style_header(ws3, primary_hex)
     for r_idx in range(2, ws3.max_row + 1):

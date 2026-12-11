@@ -68,7 +68,20 @@ class OfxAuditItem(BaseModel):
     legal_reason: str = Field(..., min_length=2, max_length=220)
     active: bool = True
     decision_source: Literal["auto", "contador"] = "auto"
+    accountant_note: Optional[str] = Field(default=None, max_length=220)
     matched_xml_key: Optional[str] = None
+
+
+class OfxClassificationSuggestion(BaseModel):
+    item_id: str
+    suggested_decision: Literal["confirmar", "descartar", "pendente"]
+    suggested_label: str
+    suggested_group_label: str = Field(..., max_length=70)
+    legal_reason: str = Field(..., max_length=220)
+    confidence: Literal["alta", "media", "baixa"]
+    caveat: str
+    estimated_credit_2027_delta: float
+    ai_source: str
 
 
 class IcmsStExceptionItem(BaseModel):

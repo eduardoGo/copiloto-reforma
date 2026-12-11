@@ -216,10 +216,13 @@ def test_ofx_decisoes_confirmar_descartar_e_editorial_customizado(client: TestCl
     rev_items = [it for it in state["inputs"]["ofx_items"] if it["status"] == "revisao" and not it["active"]]
     assert len(rev_items) >= 2
 
-    # Enquanto não editado manualmente, confirmar item OFX recalcula e atualiza texto padrão
+    # Enquanto não editado manualmente, confirmar item OFX recalcula, atualiza subtítulo e texto padrão
     r1 = client.patch(f"/api/dossiers/{did}/ofx/{rev_items[0]['id']}", json={"decision": "confirmar"})
     assert r1.status_code == 200
     assert r1.json()["editorial_customized"] is False
+    it1 = next(it for it in r1.json()["inputs"]["ofx_items"] if it["id"] == rev_items[0]["id"])
+    assert "aguardando confirmação" not in it1["legal_reason"].lower()
+    assert it1["group_label"].startswith("Confirmada: ")
 
     # Ao editar texto manualmente, editorial_customized passa para True e decisões OFX preservam o texto
     r_ed = client.patch(f"/api/dossiers/{did}/editorial", json={"verdict_title": "Título Customizado pelo Escritório"})
@@ -229,6 +232,86 @@ def test_ofx_decisoes_confirmar_descartar_e_editorial_customizado(client: TestCl
     r2 = client.patch(f"/api/dossiers/{did}/ofx/{rev_items[1]['id']}", json={"decision": "descartar"})
     assert r2.status_code == 200
     assert r2.json()["editorial"]["verdict_title"] == "Título Customizado pelo Escritório"
+    it2 = next(it for it in r2.json()["inputs"]["ofx_items"] if it["id"] == rev_items[1]["id"])
+    assert "aguardando confirmação" not in it2["legal_reason"].lower()
+    assert it2["group_label"].startswith("Descartada: ")
+
+
+def test_ofx_suggest_assistant_nao_muta_e_aplica_justificativa(client: TestClient):
+    run = client.post("/api/dossiers/from-public-samples").json()
+    state = run["state"]
+    did = state["id"]
+    rev_items = [it for it in state["inputs"]["ofx_items"] if it["status"] == "revisao" and not it["active"]]
+    assert len(rev_items) >= 2
+    target_a, target_b = rev_items[0], rev_items[1]
+    base_elig = state["calculated"]["ofx_summary"]["eligible_total_annual"]
+    base_pend = state["calculated"]["ofx_summary"]["pending_item_count"]
+
+    # 1. Aluguel para Pessoa Física -> sugere descartar (vedação antes de aluguel!) e NÃO muta o banco
+    r_pf = client.post(
+        f"/api/dossiers/{did}/ofx/{target_a['id']}/suggest",
+        json={"accountant_description": "Aluguel de galpão pago para Pessoa Física"},
+    )
+    assert r_pf.status_code == 200
+    sug_pf = r_pf.json()
+    assert sug_pf["suggested_decision"] == "descartar"
+    assert sug_pf["estimated_credit_2027_delta"] == 0.0
+
+    # 2. Manutenção de frota c/ NFS-e -> sugere confirmar e NÃO muta o banco
+    r_ops = client.post(
+        f"/api/dossiers/{did}/ofx/{target_b['id']}/suggest",
+        json={"accountant_description": "Conserto do caminhão de entregas com NFS-e"},
+    )
+    assert r_ops.status_code == 200
+    sug_ops = r_ops.json()
+    assert sug_ops["suggested_decision"] == "confirmar"
+    assert sug_ops["estimated_credit_2027_delta"] > 0
+
+    # 3. Descrição vaga -> pendente
+    r_vag = client.post(
+        f"/api/dossiers/{did}/ofx/{target_a['id']}/suggest",
+        json={"accountant_description": "pagamento diverso"},
+    )
+    assert r_vag.status_code == 200
+    assert r_vag.json()["suggested_decision"] == "pendente"
+
+    # Garante que nenhuma sugestão alterou o dossiê salvo
+    after_suggest = client.get(f"/api/dossiers/{did}").json()
+    assert after_suggest["calculated"]["ofx_summary"]["eligible_total_annual"] == base_elig
+    assert after_suggest["calculated"]["ofx_summary"]["pending_item_count"] == base_pend
+
+    # 4. Aplicar sugestão operacional via PATCH grava grupo, motivo e observação no Excel
+    obs = "Conserto do caminhão de entregas com NFS-e"
+    r_apply = client.patch(
+        f"/api/dossiers/{did}/ofx/{target_b['id']}",
+        json={
+            "decision": sug_ops["suggested_decision"],
+            "group_label": sug_ops["suggested_group_label"],
+            "legal_reason": sug_ops["legal_reason"],
+            "accountant_note": obs,
+        },
+    )
+    assert r_apply.status_code == 200
+    applied_item = next(it for it in r_apply.json()["inputs"]["ofx_items"] if it["id"] == target_b["id"])
+    assert applied_item["group_label"] == sug_ops["suggested_group_label"]
+    assert applied_item["accountant_note"] == obs
+    assert "aguardando confirmação" not in applied_item["legal_reason"].lower()
+
+    r_xlsx = client.get(f"/api/dossiers/{did}/export.xlsx")
+    assert r_xlsx.status_code == 200
+    wb = load_workbook(io.BytesIO(r_xlsx.content))
+    ws_ofx = wb["Auditoria_OFX"]
+    reasons = [str(ws_ofx.cell(r, 11).value or "") for r in range(2, ws_ofx.max_row + 1)]
+    assert any(obs in txt for txt in reasons)
+
+    # 5. Bloqueio para item já conciliado com XML (se existir)
+    conc_items = [it for it in state["inputs"]["ofx_items"] if it["status"] == "conciliado_xml"]
+    if conc_items:
+        r_blk = client.post(
+            f"/api/dossiers/{did}/ofx/{conc_items[0]['id']}/suggest",
+            json={"accountant_description": "Tentativa"},
+        )
+        assert r_blk.status_code == 400
 
 
 def test_ui_sem_iframe_e_sem_jargao():
@@ -243,4 +326,10 @@ def test_ui_sem_iframe_e_sem_jargao():
     assert "pendingalertbanner" in combined
     assert "confirmar c/ nf" in combined
     assert "descartar (r$ 0)" in combined
+    assert "screen-1" in combined
+    assert "screen-2" in combined
+    assert "screen-3" in combined
+    assert "pedir sugestão da ia" in combined
+    assert "aplicar sugestão" in combined
+
 

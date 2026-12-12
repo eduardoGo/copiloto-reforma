@@ -266,7 +266,7 @@ def serve_index() -> FileResponse:
     index_path = WEB_DIR / "index.html"
     if not index_path.exists():
         raise HTTPException(status_code=404, detail="Interface web não encontrada.")
-    return FileResponse(str(index_path))
+    return FileResponse(str(index_path), headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/health")

@@ -25,6 +25,9 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setenv("COPILOTO_DB_PATH", str(tmp_path / "public_samples_test.db"))
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("BETA_TOKEN_SECRET", raising=False)
+    monkeypatch.delenv("BETA_ACCESS_CODES", raising=False)
+    monkeypatch.delenv("BETA_AUTH_REQUIRED", raising=False)
     with TestClient(app) as tc:
         yield tc
 

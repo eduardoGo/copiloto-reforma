@@ -130,7 +130,11 @@ def verify_access_code(
     now_ts: Optional[float] = None,
 ) -> BetaSession:
     now = float(now_ts if now_ts is not None else time.time())
-    code = (raw_code or "").strip().upper()
+    normalized = (raw_code or "").strip()
+    normalized = normalized.strip("`\"'“”‘’")
+    normalized = re.sub(r"[\u2010-\u2015\u2212]", "-", normalized)
+    normalized = re.sub(r"\s+", "", normalized)
+    code = normalized.upper()
     if not code:
         raise BetaAuthError("Informe o código de acesso para entrar.")
 

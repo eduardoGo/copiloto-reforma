@@ -96,7 +96,13 @@ async function syncSavedDossiersToSelect() {
     const sel = el("clientSelect");
     if (!sel || !Array.isArray(list)) return;
     for (const item of list) {
-      if (item.id === "demo_caso1_simples" || item.id === "demo_caso2_presumido") continue;
+      if (
+        item.id === "demo_caso1_simples" ||
+        item.id === "demo_caso2_presumido" ||
+        item.id === "demo_caso3_publico"
+      ) {
+        continue;
+      }
       const optVal = `id:${item.id}`;
       if (!Array.from(sel.options).some((o) => o.value === optVal)) {
         const opt = document.createElement("option");
@@ -229,6 +235,10 @@ function syncClientSelect(state) {
   }
   if (state.id === "demo_caso2_presumido") {
     sel.value = "demo:caso2";
+    return;
+  }
+  if (state.id === "demo_caso3_publico") {
+    sel.value = "demo:caso3";
     return;
   }
   const optVal = `id:${state.id}`;
@@ -819,6 +829,7 @@ function bindEvents() {
   });
   el("btnLoadCaso1").addEventListener("click", () => loadDemo("caso1", 2));
   el("btnLoadCaso2").addEventListener("click", () => loadDemo("caso2", 2));
+  el("btnLoadCaso3").addEventListener("click", () => loadDemo("caso3", 2));
 
   el("btnDownloadPdf").addEventListener("click", () => {
     if (currentState) downloadBlob(`/api/dossiers/${currentState.id}/export.pdf`, "Relatorio_Reforma.pdf");
@@ -1000,29 +1011,7 @@ function bindEvents() {
   });
   window.addEventListener("resize", applyPreviewScale);
 
-  // Screen 1 Upload & Public Samples
-  el("btnDownloadSamplesZip").addEventListener("click", () => {
-    downloadBlob("/api/public-samples/download.zip", "pacote_arquivos_publicos_br.zip");
-  });
-  el("btnRunPublicSamples").addEventListener("click", async () => {
-    setStatus("Processando os 11 arquivos públicos...");
-    try {
-      const lgpd = el("toggleLgpd").checked ? "true" : "false";
-      const res = await apiJson(`/api/dossiers/from-public-samples?anonymization_active=${lgpd}`, {
-        method: "POST",
-      });
-      hideSuggestionCard();
-      selectedOfxItemId = null;
-      renderStateToControls(res.state);
-      const skipNote = res.skipped_files.length ? ` · ${res.skipped_files.length} evento ignorado` : "";
-      setStatus(`Pronto: ${res.processed_xmls.length} XMLs + ${res.processed_ofx.length} extratos${skipNote}`);
-      goToStep(2);
-    } catch (err) {
-      alert(err.message);
-      setStatus("Falha ao processar arquivos públicos.");
-    }
-  });
-
+  // Screen 1 Upload
   el("uploadForm").addEventListener("submit", async (e) => {
     e.preventDefault();
     const formData = new FormData();

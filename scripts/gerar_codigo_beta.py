@@ -55,7 +55,7 @@ def main() -> int:
         f"Combinado! Aqui está o acesso exclusivo do seu escritório:\n\n"
         f"Link: {args.url}\n"
         f"Código (válido por {hours_label}h): {code}\n\n"
-        f"Você pode experimentar primeiro nos exemplos e arquivos públicos que já deixei carregados lá dentro "
+        f"Você pode experimentar primeiro nos 3 exemplos prontos que já deixei carregados lá dentro "
         f"(sem precisar subir nada sigiloso), mas também pode avaliar junto com seus contadores usando dados reais — "
         f"o ambiente é isolado pelo seu código, vem com anonimização ligada por padrão e tem botão para apagar todos os dados na hora.\n\n"
         f"Depois me conta o que achou e o que faria sentido melhorar para a rotina de vocês!"

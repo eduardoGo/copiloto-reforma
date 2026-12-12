@@ -365,11 +365,7 @@ def download_public_samples_zip(session: BetaSession = Depends(require_beta_sess
     )
 
 
-@app.post("/api/dossiers/from-public-samples", response_model=PublicSamplesRunResponse)
-def run_from_public_samples(
-    anonymization_active: bool = True,
-    session: BetaSession = Depends(require_beta_session),
-) -> PublicSamplesRunResponse:
+def _load_public_sample_files() -> list[tuple[str, bytes]]:
     if not PUBLIC_SAMPLES_DIR.exists():
         raise HTTPException(status_code=404, detail="Diretório public_samples não encontrado.")
 
@@ -383,7 +379,15 @@ def run_from_public_samples(
 
     if not raw_files:
         raise HTTPException(status_code=404, detail="Nenhuma amostra pública encontrada.")
+    return raw_files
 
+
+@app.post("/api/dossiers/from-public-samples", response_model=PublicSamplesRunResponse)
+def run_from_public_samples(
+    anonymization_active: bool = True,
+    session: BetaSession = Depends(require_beta_session),
+) -> PublicSamplesRunResponse:
+    raw_files = _load_public_sample_files()
     meta = UploadMetadataPayload(
         client_name="Amostra Pública S/A (SEFAZ + OFX)",
         cnpj="99.999.999/0001-91",
@@ -421,8 +425,31 @@ def create_or_reset_demo(
         state = build_demo_caso1(branding_override=branding)
     elif case_id == "caso2":
         state = build_demo_caso2(branding_override=branding)
+    elif case_id == "caso3":
+        raw_files = _load_public_sample_files()
+        meta = UploadMetadataPayload(
+            client_name="Comércio Modelo S/A (NF-e + Extrato)",
+            cnpj="99.999.999/0001-91",
+            sector="comercio",
+            uf="SP",
+            b2b_share_pct=90.0,
+            current_regime="lucro_presumido",
+            decision_window="Janeiro/2027",
+            annual_revenue=6_400_000.0,
+            annual_payroll=780_000.0,
+            icms_net_annual=396_800.0,
+            iss_rate=0.0,
+            lair_annual=384_000.0,
+            annualize_ofx_factor=12.0,
+            anonymization_active=True,
+        )
+        state, _, _, _ = _process_uploaded_batch(meta, raw_files, owner_id=session.owner_id)
+        storage.delete_dossier(state.id, owner_id=session.owner_id)
+        state.id = "demo_caso3_publico"
+        if branding is not None:
+            state.branding = branding
     else:
-        raise HTTPException(status_code=400, detail="case_id deve ser 'caso1' ou 'caso2'.")
+        raise HTTPException(status_code=400, detail="case_id deve ser 'caso1', 'caso2' ou 'caso3'.")
     return storage.save_dossier(state, owner_id=session.owner_id)
 
 

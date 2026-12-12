@@ -30,7 +30,7 @@
         <ul class="beta-trust-list">
           <li><strong>Ambiente isolado por código:</strong> seus arquivos, relatórios e marca ficam separados e invisíveis para outros escritórios.</li>
           <li><strong>Sem retenção permanente:</strong> a sessão temporária expira em 48h e você pode apagar todos os dados em 1 clique a qualquer momento.</li>
-          <li><strong>Comece sem risco ou use dados reais:</strong> experimente primeiro nos 2 casos prontos + pacote público sem subir nada sigiloso, ou avalie junto com seus contadores usando dados reais (anonimização ligada por padrão).</li>
+          <li><strong>Comece sem risco ou use dados reais:</strong> experimente primeiro nos 3 exemplos prontos sem subir nada sigiloso, ou avalie junto com seus contadores usando dados reais (anonimização ligada por padrão).</li>
         </ul>
       </div>
     </div>
@@ -49,8 +49,9 @@
       <label class="client-picker">
         <span>Empresa:</span>
         <select id="clientSelect">
-          <option value="demo:caso1">Exemplo: Norte Digital (Serviços · Simples)</option>
-          <option value="demo:caso2">Exemplo: Distribuidora Horizonte (Atacado · Presumido)</option>
+          <option value="demo:caso1">Exemplo 1: Norte Digital (Serviços · Simples)</option>
+          <option value="demo:caso2">Exemplo 2: Distribuidora Horizonte (Atacado · Presumido)</option>
+          <option value="demo:caso3">Exemplo 3: Comércio Modelo (Presumido · c/ pendências e ICMS-ST)</option>
         </select>
       </label>
     </div>
@@ -114,24 +115,20 @@
           </div>
 
           <div class="card public-samples-card">
-            <h3>Testar Agora com Exemplos ou Arquivos Reais</h3>
+            <h3>Exemplos Prontos para Testar</h3>
             <p class="card-desc">
-              Experimente em 1 clique com 11 arquivos reais encontrados na internet (NF-e, CT-e, BB, Itaú, Santander — incluindo ICMS-ST, fornecedor do Simples e Carta de Correção).
+              Escolha um dos 3 cenários abaixo para testar a classificação do extrato, o chat com IA e a exportação em PDF/Excel sem precisar subir nenhum arquivo:
             </p>
             <div class="btn-stack">
-              <button type="button" class="btn-secondary full" id="btnRunPublicSamples">
-                Processar 11 arquivos públicos agora (1 clique)
+              <button type="button" class="btn-outline full" id="btnLoadCaso1">
+                Exemplo 1 · Norte Digital (Serviços · Simples Nacional)
               </button>
-              <button type="button" class="btn-outline full" id="btnDownloadSamplesZip">
-                Baixar pacote .zip p/ subir manualmente
+              <button type="button" class="btn-outline full" id="btnLoadCaso2">
+                Exemplo 2 · Distribuidora Horizonte (Atacado · Presumido → Real)
               </button>
-            </div>
-            <div class="demo-shortcuts">
-              <span class="mini-label">Ou abrir um modelo pronto:</span>
-              <div class="demo-btn-row">
-                <button type="button" class="btn-mini" id="btnLoadCaso1">Norte Digital (Simples)</button>
-                <button type="button" class="btn-mini" id="btnLoadCaso2">Distribuidora Horizonte (Presumido)</button>
-              </div>
+              <button type="button" class="btn-secondary full" id="btnLoadCaso3">
+                Exemplo 3 · Comércio Modelo (Presumido · c/ pendências e ICMS-ST)
+              </button>
             </div>
           </div>
         </div>

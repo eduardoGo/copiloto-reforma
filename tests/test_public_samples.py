@@ -181,3 +181,12 @@ def test_api_public_samples_1clique_upload_manual_pdf_e_excel(client: TestClient
     r_pdf = client.get(f"/api/dossiers/{r_up.json()['id']}/export.pdf")
     assert r_pdf.status_code == 200
     assert count_pdf_pages(r_pdf.content) == 2
+
+    # 3º exemplo pronto (caso3) usa os mesmos arquivos com ID estável
+    r_c3 = client.post("/api/dossiers/demo/caso3")
+    assert r_c3.status_code == 200
+    c3 = r_c3.json()
+    assert c3["id"] == "demo_caso3_publico"
+    assert c3["calculated"]["ofx_summary"]["pending_item_count"] >= 5
+    assert len(c3["inputs"]["icms_st_exceptions"]) == 2
+

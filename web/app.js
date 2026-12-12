@@ -32,6 +32,82 @@ function esc(value) {
   return div.innerHTML;
 }
 
+function showBetaGate(errorMsg = "") {
+  const overlay = el("betaGateOverlay");
+  const errEl = el("betaLoginError");
+  if (!overlay) return;
+  overlay.classList.remove("hidden");
+  if (errEl) {
+    if (errorMsg) {
+      errEl.textContent = errorMsg;
+      errEl.classList.remove("hidden");
+    } else {
+      errEl.textContent = "";
+      errEl.classList.add("hidden");
+    }
+  }
+  setTimeout(() => el("betaCodeInput")?.focus(), 40);
+}
+
+function hideBetaGate() {
+  el("betaGateOverlay")?.classList.add("hidden");
+  const errEl = el("betaLoginError");
+  if (errEl) {
+    errEl.textContent = "";
+    errEl.classList.add("hidden");
+  }
+  const inp = el("betaCodeInput");
+  if (inp) inp.value = "";
+}
+
+function resetClientSelectToDemos() {
+  const sel = el("clientSelect");
+  if (!sel) return;
+  Array.from(sel.options).forEach((opt) => {
+    if (!opt.value.startsWith("demo:")) {
+      opt.remove();
+    }
+  });
+  sel.value = "demo:caso1";
+}
+
+function applySessionUI(sess) {
+  const chip = el("betaSessionChip");
+  const btnLogout = el("btnLogout");
+  const showAuth = Boolean(sess && sess.auth_required && sess.authenticated);
+  if (chip) {
+    if (showAuth) {
+      const rem = sess.remaining_hours != null ? `${sess.remaining_hours}h restantes` : "Ativo";
+      chip.textContent = `Beta · ${rem}`;
+      chip.classList.remove("hidden");
+    } else {
+      chip.textContent = "";
+      chip.classList.add("hidden");
+    }
+  }
+  if (btnLogout) {
+    btnLogout.classList.toggle("hidden", !showAuth);
+  }
+}
+
+async function syncSavedDossiersToSelect() {
+  try {
+    const list = await apiJson("/api/dossiers");
+    const sel = el("clientSelect");
+    if (!sel || !Array.isArray(list)) return;
+    for (const item of list) {
+      if (item.id === "demo_caso1_simples" || item.id === "demo_caso2_presumido") continue;
+      const optVal = `id:${item.id}`;
+      if (!Array.from(sel.options).some((o) => o.value === optVal)) {
+        const opt = document.createElement("option");
+        opt.value = optVal;
+        opt.textContent = item.client_name || item.id;
+        sel.appendChild(opt);
+      }
+    }
+  } catch {}
+}
+
 async function apiJson(url, options = {}) {
   const resp = await fetch(url, options);
   if (!resp.ok) {
@@ -40,6 +116,9 @@ async function apiJson(url, options = {}) {
       const data = await resp.json();
       detail = data.detail || detail;
     } catch {}
+    if (resp.status === 401) {
+      showBetaGate(detail);
+    }
     throw new Error(detail);
   }
   return resp.json();
@@ -49,7 +128,17 @@ async function downloadBlob(url, fallbackFilename) {
   try {
     setStatus(`Preparando arquivo ${fallbackFilename}...`);
     const resp = await fetch(url);
-    if (!resp.ok) throw new Error(`Falha ao gerar arquivo (${resp.status})`);
+    if (!resp.ok) {
+      let detail = `Falha ao gerar arquivo (${resp.status})`;
+      try {
+        const data = await resp.json();
+        detail = data.detail || detail;
+      } catch {}
+      if (resp.status === 401) {
+        showBetaGate(detail);
+      }
+      throw new Error(detail);
+    }
     const blob = await resp.blob();
     const disp = resp.headers.get("content-disposition") || "";
     const match = disp.match(/filename="([^"]+)"/i);
@@ -966,20 +1055,97 @@ function bindEvents() {
       setStatus("Falha ao processar arquivos.");
     }
   });
+
+  // Beta Gate, Logout & Purge Session Data
+  el("betaLoginForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const code = el("betaCodeInput")?.value.trim() || "";
+    if (!code) return;
+    const btn = el("btnBetaLogin");
+    const errEl = el("betaLoginError");
+    if (btn) btn.disabled = true;
+    if (errEl) {
+      errEl.textContent = "";
+      errEl.classList.add("hidden");
+    }
+    try {
+      const sess = await apiJson("/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code }),
+      });
+      applySessionUI(sess);
+      hideBetaGate();
+      resetClientSelectToDemos();
+      await syncSavedDossiersToSelect();
+      await loadDemo("caso1");
+    } catch (err) {
+      if (errEl) {
+        errEl.textContent = err.message;
+        errEl.classList.remove("hidden");
+      }
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+
+  el("btnLogout")?.addEventListener("click", async () => {
+    try {
+      await fetch("/api/auth/logout", { method: "POST" });
+    } catch {}
+    currentState = null;
+    resetClientSelectToDemos();
+    applySessionUI({ auth_required: true, authenticated: false });
+    setStatus("Sessão encerrada.");
+    showBetaGate("");
+  });
+
+  el("btnPurgeData")?.addEventListener("click", async () => {
+    if (!confirm("Deseja apagar imediatamente todos os arquivos, relatórios e marca salva desta sessão?")) {
+      return;
+    }
+    setStatus("Apagando dados da sessão...");
+    try {
+      await apiJson("/api/session/data", { method: "DELETE" });
+      resetClientSelectToDemos();
+      selectedOfxItemId = null;
+      hideSuggestionCard();
+      await loadDemo("caso1", 1);
+      setStatus("Todos os dados e marca desta sessão foram apagados.");
+      alert("Todos os dados e marca desta sessão foram apagados.");
+    } catch (err) {
+      alert(err.message);
+      setStatus("Não foi possível apagar os dados da sessão.");
+    }
+  });
+}
+
+async function refreshSessionAndBoot() {
+  const health = await apiJson("/api/health");
+  const modeMap = {
+    llm_gemini: "IA Conectada (Gemini)",
+    llm_openai: "IA Conectada",
+    local_deterministic: "Modo Local",
+  };
+  el("aiModeBadge").textContent = modeMap[health.ai_mode] || "Online";
+
+  const sess = await apiJson("/api/auth/session");
+  applySessionUI(sess);
+  if (sess.auth_required && !sess.authenticated) {
+    setStatus("Aguardando código de acesso...");
+    showBetaGate(sess.detail || "");
+    return;
+  }
+  hideBetaGate();
+  await syncSavedDossiersToSelect();
+  await loadDemo("caso1");
 }
 
 async function init() {
   bindEvents();
   goToStep(1);
   try {
-    const health = await apiJson("/api/health");
-    const modeMap = {
-      llm_gemini: "IA Conectada (Gemini)",
-      llm_openai: "IA Conectada",
-      local_deterministic: "Modo Local",
-    };
-    el("aiModeBadge").textContent = modeMap[health.ai_mode] || "Online";
-    await loadDemo("caso1");
+    await refreshSessionAndBoot();
   } catch (err) {
     setStatus(`Erro ao iniciar: ${err.message}`);
   }

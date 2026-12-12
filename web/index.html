@@ -7,6 +7,35 @@
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
+  <div class="beta-gate-overlay hidden" id="betaGateOverlay" role="dialog" aria-modal="true" aria-labelledby="betaGateTitle">
+    <div class="beta-gate-card">
+      <div class="beta-gate-head">
+        <div class="app-logo lg">RT</div>
+        <div>
+          <span class="beta-pill">Beta Fechado · Acesso 48h</span>
+          <h1 id="betaGateTitle">Relatório da Reforma Tributária</h1>
+        </div>
+      </div>
+      <p class="beta-gate-sub">Informe o código de acesso exclusivo recebido para abrir o seu ambiente isolado.</p>
+      <form id="betaLoginForm" class="beta-login-form">
+        <label class="field">
+          <span>Código de acesso (48h)</span>
+          <input type="text" id="betaCodeInput" placeholder="Ex.: MARINA-XXXXX-XXXXXXXX" autocomplete="off" required />
+        </label>
+        <div id="betaLoginError" class="beta-error hidden"></div>
+        <button type="submit" class="btn-primary full" id="btnBetaLogin">Entrar no ambiente isolado</button>
+      </form>
+      <div class="beta-trust-box">
+        <div class="beta-trust-title">Privacidade e segurança deste ambiente</div>
+        <ul class="beta-trust-list">
+          <li><strong>Ambiente isolado por código:</strong> seus arquivos, relatórios e marca ficam separados e invisíveis para outros escritórios.</li>
+          <li><strong>Sem retenção permanente:</strong> a sessão temporária expira em 48h e você pode apagar todos os dados em 1 clique a qualquer momento.</li>
+          <li><strong>Comece sem risco ou use dados reais:</strong> experimente primeiro nos 2 casos prontos + pacote público sem subir nada sigiloso, ou avalie junto com seus contadores usando dados reais (anonimização ligada por padrão).</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+
   <header class="topbar">
     <div class="topbar-left">
       <div class="app-logo">RT</div>
@@ -27,12 +56,15 @@
     </div>
 
     <div class="topbar-right">
+      <span class="beta-session-chip hidden" id="betaSessionChip"></span>
       <label class="lgpd-switch" title="Mascara nomes e CNPJs antes de enviar contexto para IA">
         <input type="checkbox" id="toggleLgpd" checked />
         <span>Ativar anonimização de cliente</span>
       </label>
       <button type="button" class="btn-secondary" id="btnDownloadXlsx">Baixar Excel</button>
       <button type="button" class="btn-primary" id="btnDownloadPdf">Baixar PDF</button>
+      <button type="button" class="btn-danger-outline" id="btnPurgeData" title="Remove imediatamente seus arquivos, relatórios e marca desta sessão">Apagar meus dados</button>
+      <button type="button" class="btn-outline hidden" id="btnLogout">Sair</button>
     </div>
   </header>
 
@@ -109,6 +141,9 @@
           <p class="card-desc">
             Envie as notas fiscais (XML) e o extrato bancário (OFX ou CSV) para cruzar o que já tem nota e listar o que precisa da sua conferência.
           </p>
+          <div class="privacy-strip">
+            <strong>Sigilo e privacidade:</strong> experimente primeiro nos casos prontos ao lado (sem subir nada sigiloso) ou avalie junto com seus contadores usando dados reais — anonimização ligada por padrão, ambiente isolado e exclusão em 1 clique.
+          </div>
           <form id="uploadForm" class="upload-form">
             <div class="field-row">
               <label class="field">

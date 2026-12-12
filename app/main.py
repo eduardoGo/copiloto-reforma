@@ -2,17 +2,27 @@
 
 from __future__ import annotations
 
-import json
+from datetime import datetime, timezone
 from pathlib import Path
+import time
 from typing import Any, Literal, Optional
 
-from fastapi import Body, FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import Body, Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from app.ai.copilot import get_ai_mode, handle_copilot_message
 from app.ai.ofx_classifier import suggest_ofx_item_classification
+from app.core.beta_auth import (
+    COOKIE_NAME,
+    BetaAuthError,
+    BetaSession,
+    decode_session_cookie,
+    encode_session_cookie,
+    is_beta_auth_enabled,
+    verify_access_code,
+)
 from app.engine.demos import build_demo_caso1, build_demo_caso2
 from app.engine.ofx_reconciler import reconcile_ofx_with_xmls
 from app.engine.tax_engine import calculate_dossier, generate_default_editorial
@@ -43,6 +53,54 @@ if WEB_DIR.exists():
 
 def _get_storage() -> Storage:
     return Storage()
+
+
+def _session_payload(
+    session: Optional[BetaSession],
+    auth_required: bool,
+    detail: Optional[str] = None,
+) -> dict[str, Any]:
+    expires_iso: Optional[str] = None
+    remaining_hours: Optional[float] = None
+    if session and session.expires_at is not None:
+        expires_iso = datetime.fromtimestamp(session.expires_at, tz=timezone.utc).isoformat()
+        remaining_hours = round(max(0.0, (session.expires_at - time.time()) / 3600.0), 1)
+
+    payload: dict[str, Any] = {
+        "auth_required": auth_required,
+        "authenticated": session is not None,
+        "label": session.label if session else None,
+        "expires_at": expires_iso,
+        "remaining_hours": remaining_hours,
+    }
+    if detail:
+        payload["detail"] = detail
+    return payload
+
+
+def require_beta_session(request: Request) -> BetaSession:
+    if not is_beta_auth_enabled():
+        return BetaSession(owner_id="local", label="Local", expires_at=None, auth_required=False)
+
+    cookie_val = request.cookies.get(COOKIE_NAME)
+    if cookie_val:
+        try:
+            return decode_session_cookie(cookie_val)
+        except BetaAuthError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+
+    header_code = request.headers.get("X-Beta-Code")
+    if header_code:
+        try:
+            return verify_access_code(header_code, _get_storage())
+        except BetaAuthError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+
+    raise HTTPException(status_code=401, detail="Informe seu código de acesso para entrar no beta fechado.")
+
+
+class BetaLoginPayload(BaseModel):
+    code: str = Field(..., min_length=1, max_length=120)
 
 
 class BrandingUpdatePayload(OfficeBranding):
@@ -95,8 +153,8 @@ class PublicSamplesRunResponse(BaseModel):
     skipped_files: list[str]
 
 
-def _require_dossier(dossier_id: str) -> DossieState:
-    st = _get_storage().get_dossier(dossier_id)
+def _require_dossier(dossier_id: str, owner_id: str = "local") -> DossieState:
+    st = _get_storage().get_dossier(dossier_id, owner_id=owner_id)
     if st is None:
         raise HTTPException(status_code=404, detail=f"Dossiê '{dossier_id}' não encontrado.")
     return st
@@ -105,6 +163,7 @@ def _require_dossier(dossier_id: str) -> DossieState:
 def _process_uploaded_batch(
     meta: UploadMetadataPayload,
     raw_files: list[tuple[str, bytes]],
+    owner_id: str = "local",
 ) -> tuple[DossieState, list[str], list[str], list[str]]:
     xml_docs: list[ParsedNfeDoc] = []
     transactions: list[BankTransaction] = []
@@ -189,7 +248,7 @@ def _process_uploaded_batch(
     calculated = calculate_dossier(inputs)
     editorial = generate_default_editorial(inputs, calculated)
     storage = _get_storage()
-    branding = storage.get_default_branding() or OfficeBranding()
+    branding = storage.get_default_branding(owner_id=owner_id) or OfficeBranding()
 
     state = DossieState(
         case_template="simples_b2b" if calculated.layout_variant == "simples_b2b" else "presumido_real",
@@ -198,7 +257,7 @@ def _process_uploaded_batch(
         calculated=calculated,
         editorial=editorial,
     )
-    saved = storage.save_dossier(state)
+    saved = storage.save_dossier(state, owner_id=owner_id)
     return saved, processed_xmls, processed_ofx, skipped_files
 
 
@@ -215,8 +274,73 @@ def health_check() -> dict[str, str]:
     return {"status": "ok", "ai_mode": get_ai_mode(), "version": "0.1.0"}
 
 
+@app.get("/api/auth/session")
+def get_auth_session(request: Request) -> dict[str, Any]:
+    if not is_beta_auth_enabled():
+        local = BetaSession(owner_id="local", label="Local", expires_at=None, auth_required=False)
+        return _session_payload(local, auth_required=False)
+
+    cookie_val = request.cookies.get(COOKIE_NAME)
+    if cookie_val:
+        try:
+            session = decode_session_cookie(cookie_val)
+            return _session_payload(session, auth_required=True)
+        except BetaAuthError as exc:
+            return _session_payload(None, auth_required=True, detail=exc.message)
+
+    header_code = request.headers.get("X-Beta-Code")
+    if header_code:
+        try:
+            session = verify_access_code(header_code, _get_storage())
+            return _session_payload(session, auth_required=True)
+        except BetaAuthError as exc:
+            return _session_payload(None, auth_required=True, detail=exc.message)
+
+    return _session_payload(None, auth_required=True)
+
+
+@app.post("/api/auth/login")
+def login_beta(payload: BetaLoginPayload, request: Request, response: Response) -> dict[str, Any]:
+    if not is_beta_auth_enabled():
+        local = BetaSession(owner_id="local", label="Local", expires_at=None, auth_required=False)
+        return _session_payload(local, auth_required=False)
+
+    try:
+        session = verify_access_code(payload.code, _get_storage())
+    except BetaAuthError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+
+    cookie_val = encode_session_cookie(session)
+    proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "").lower()
+    is_https = proto == "https"
+    max_age = max(60, int(session.expires_at - time.time())) if session.expires_at is not None else 48 * 3600
+
+    response.set_cookie(
+        key=COOKIE_NAME,
+        value=cookie_val,
+        max_age=max_age,
+        httponly=True,
+        samesite="lax",
+        secure=is_https,
+        path="/",
+    )
+    return _session_payload(session, auth_required=True)
+
+
+@app.post("/api/auth/logout")
+def logout_beta(response: Response) -> dict[str, bool]:
+    response.delete_cookie(key=COOKIE_NAME, path="/")
+    return {"ok": True}
+
+
+@app.delete("/api/session/data")
+def purge_session_data(session: BetaSession = Depends(require_beta_session)) -> dict[str, Any]:
+    deleted = _get_storage().purge_owner_data(owner_id=session.owner_id)
+    return {"deleted_dossiers": deleted, "ok": True}
+
+
 @app.get("/api/public-samples")
-def list_public_samples() -> list[dict[str, Any]]:
+def list_public_samples(session: BetaSession = Depends(require_beta_session)) -> list[dict[str, Any]]:
     if not PUBLIC_SAMPLES_DIR.exists():
         return []
     out: list[dict[str, Any]] = []
@@ -230,7 +354,7 @@ def list_public_samples() -> list[dict[str, Any]]:
 
 
 @app.get("/api/public-samples/download.zip")
-def download_public_samples_zip() -> FileResponse:
+def download_public_samples_zip(session: BetaSession = Depends(require_beta_session)) -> FileResponse:
     zip_path = PUBLIC_SAMPLES_DIR / "pacote_arquivos_publicos_br.zip"
     if not zip_path.exists():
         raise HTTPException(status_code=404, detail="Pacote ZIP de amostras públicas não encontrado.")
@@ -242,7 +366,10 @@ def download_public_samples_zip() -> FileResponse:
 
 
 @app.post("/api/dossiers/from-public-samples", response_model=PublicSamplesRunResponse)
-def run_from_public_samples(anonymization_active: bool = True) -> PublicSamplesRunResponse:
+def run_from_public_samples(
+    anonymization_active: bool = True,
+    session: BetaSession = Depends(require_beta_session),
+) -> PublicSamplesRunResponse:
     if not PUBLIC_SAMPLES_DIR.exists():
         raise HTTPException(status_code=404, detail="Diretório public_samples não encontrado.")
 
@@ -273,7 +400,7 @@ def run_from_public_samples(anonymization_active: bool = True) -> PublicSamplesR
         annualize_ofx_factor=12.0,
         anonymization_active=anonymization_active,
     )
-    saved, proc_xmls, proc_ofx, skipped = _process_uploaded_batch(meta, raw_files)
+    saved, proc_xmls, proc_ofx, skipped = _process_uploaded_batch(meta, raw_files, owner_id=session.owner_id)
     return PublicSamplesRunResponse(
         state=saved,
         processed_xmls=proc_xmls,
@@ -283,32 +410,45 @@ def run_from_public_samples(anonymization_active: bool = True) -> PublicSamplesR
 
 
 @app.post("/api/dossiers/demo/{case_id}", response_model=DossieState)
-def create_or_reset_demo(case_id: str, use_saved_branding: bool = False) -> DossieState:
+def create_or_reset_demo(
+    case_id: str,
+    use_saved_branding: bool = False,
+    session: BetaSession = Depends(require_beta_session),
+) -> DossieState:
     storage = _get_storage()
-    branding = storage.get_default_branding() if use_saved_branding else None
+    branding = storage.get_default_branding(owner_id=session.owner_id) if use_saved_branding else None
     if case_id == "caso1":
         state = build_demo_caso1(branding_override=branding)
     elif case_id == "caso2":
         state = build_demo_caso2(branding_override=branding)
     else:
         raise HTTPException(status_code=400, detail="case_id deve ser 'caso1' ou 'caso2'.")
-    return storage.save_dossier(state)
+    return storage.save_dossier(state, owner_id=session.owner_id)
 
 
 @app.get("/api/dossiers")
-def list_dossiers() -> list[dict[str, Any]]:
-    return _get_storage().list_dossiers()
+def list_dossiers(session: BetaSession = Depends(require_beta_session)) -> list[dict[str, Any]]:
+    return _get_storage().list_dossiers(owner_id=session.owner_id)
 
 
 @app.get("/api/dossiers/{dossier_id}", response_model=DossieState)
-def get_dossier(dossier_id: str) -> DossieState:
-    return _require_dossier(dossier_id)
+def get_dossier(dossier_id: str, session: BetaSession = Depends(require_beta_session)) -> DossieState:
+    return _require_dossier(dossier_id, owner_id=session.owner_id)
+
+
+@app.delete("/api/dossiers/{dossier_id}")
+def delete_dossier(dossier_id: str, session: BetaSession = Depends(require_beta_session)) -> dict[str, Any]:
+    deleted = _get_storage().delete_dossier(dossier_id, owner_id=session.owner_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail=f"Dossiê '{dossier_id}' não encontrado.")
+    return {"ok": True, "id": dossier_id}
 
 
 @app.post("/api/dossiers/upload", response_model=DossieState)
 async def upload_and_generate_dossier(
     metadata_json: str = Form(...),
     files: list[UploadFile] = File(default=[]),
+    session: BetaSession = Depends(require_beta_session),
 ) -> DossieState:
     try:
         meta = UploadMetadataPayload.model_validate_json(metadata_json)
@@ -319,25 +459,33 @@ async def upload_and_generate_dossier(
     for f in files:
         raw_files.append((f.filename or "", await f.read()))
 
-    saved, _, _, _ = _process_uploaded_batch(meta, raw_files)
+    saved, _, _, _ = _process_uploaded_batch(meta, raw_files, owner_id=session.owner_id)
     return saved
 
 
 @app.patch("/api/dossiers/{dossier_id}/branding", response_model=DossieState)
-def update_branding(dossier_id: str, payload: BrandingUpdatePayload) -> DossieState:
-    state = _require_dossier(dossier_id)
+def update_branding(
+    dossier_id: str,
+    payload: BrandingUpdatePayload,
+    session: BetaSession = Depends(require_beta_session),
+) -> DossieState:
+    state = _require_dossier(dossier_id, owner_id=session.owner_id)
     new_branding = OfficeBranding.model_validate(payload.model_dump(exclude={"save_as_default"}))
     state.branding = new_branding
     state.updated_at = now_iso()
     storage = _get_storage()
     if payload.save_as_default:
-        storage.save_default_branding(new_branding)
-    return storage.save_dossier(state)
+        storage.save_default_branding(new_branding, owner_id=session.owner_id)
+    return storage.save_dossier(state, owner_id=session.owner_id)
 
 
 @app.patch("/api/dossiers/{dossier_id}/editorial", response_model=DossieState)
-def update_editorial(dossier_id: str, patch: dict[str, Any] = Body(...)) -> DossieState:
-    state = _require_dossier(dossier_id)
+def update_editorial(
+    dossier_id: str,
+    patch: dict[str, Any] = Body(...),
+    session: BetaSession = Depends(require_beta_session),
+) -> DossieState:
+    state = _require_dossier(dossier_id, owner_id=session.owner_id)
     merged = state.editorial.model_dump()
     for key, val in patch.items():
         if key == "blocks" and isinstance(val, dict):
@@ -361,20 +509,29 @@ def update_editorial(dossier_id: str, patch: dict[str, Any] = Body(...)) -> Doss
         state.editorial_customized = True
     state.editorial = validated
     state.updated_at = now_iso()
-    return _get_storage().save_dossier(state)
+    return _get_storage().save_dossier(state, owner_id=session.owner_id)
 
 
 @app.patch("/api/dossiers/{dossier_id}/inputs/anonymization", response_model=DossieState)
-def toggle_anonymization(dossier_id: str, payload: AnonymizationTogglePayload) -> DossieState:
-    state = _require_dossier(dossier_id)
+def toggle_anonymization(
+    dossier_id: str,
+    payload: AnonymizationTogglePayload,
+    session: BetaSession = Depends(require_beta_session),
+) -> DossieState:
+    state = _require_dossier(dossier_id, owner_id=session.owner_id)
     state.inputs.anonymization_active = payload.anonymization_active
     state.updated_at = now_iso()
-    return _get_storage().save_dossier(state)
+    return _get_storage().save_dossier(state, owner_id=session.owner_id)
 
 
 @app.patch("/api/dossiers/{dossier_id}/ofx/{item_id}", response_model=DossieState)
-def toggle_ofx_item(dossier_id: str, item_id: str, payload: OfxTogglePayload) -> DossieState:
-    state = _require_dossier(dossier_id)
+def toggle_ofx_item(
+    dossier_id: str,
+    item_id: str,
+    payload: OfxTogglePayload,
+    session: BetaSession = Depends(require_beta_session),
+) -> DossieState:
+    state = _require_dossier(dossier_id, owner_id=session.owner_id)
     if payload.decision is None and payload.active is None:
         raise HTTPException(status_code=422, detail="Informe 'decision' ou 'active'.")
 
@@ -462,12 +619,17 @@ def toggle_ofx_item(dossier_id: str, item_id: str, payload: OfxTogglePayload) ->
         new_ed.blocks = prev_blocks
         state.editorial = new_ed
     state.updated_at = now_iso()
-    return _get_storage().save_dossier(state)
+    return _get_storage().save_dossier(state, owner_id=session.owner_id)
 
 
 @app.post("/api/dossiers/{dossier_id}/ofx/{item_id}/suggest", response_model=OfxClassificationSuggestion)
-def suggest_ofx_item(dossier_id: str, item_id: str, payload: OfxSuggestPayload) -> OfxClassificationSuggestion:
-    state = _require_dossier(dossier_id)
+def suggest_ofx_item(
+    dossier_id: str,
+    item_id: str,
+    payload: OfxSuggestPayload,
+    session: BetaSession = Depends(require_beta_session),
+) -> OfxClassificationSuggestion:
+    state = _require_dossier(dossier_id, owner_id=session.owner_id)
     target = next((it for it in state.inputs.ofx_items if it.id == item_id), None)
     if target is None:
         raise HTTPException(status_code=404, detail=f"Item do extrato '{item_id}' não encontrado.")
@@ -480,11 +642,15 @@ def suggest_ofx_item(dossier_id: str, item_id: str, payload: OfxSuggestPayload) 
 
 
 @app.post("/api/dossiers/{dossier_id}/chat")
-def chat_with_dossier(dossier_id: str, payload: ChatRequestPayload) -> dict[str, Any]:
-    state = _require_dossier(dossier_id)
+def chat_with_dossier(
+    dossier_id: str,
+    payload: ChatRequestPayload,
+    session: BetaSession = Depends(require_beta_session),
+) -> dict[str, Any]:
+    state = _require_dossier(dossier_id, owner_id=session.owner_id)
     assistant_msg, state_updated = handle_copilot_message(payload.message, state)
     state.updated_at = now_iso()
-    _get_storage().save_dossier(state)
+    _get_storage().save_dossier(state, owner_id=session.owner_id)
     return {
         "reply": assistant_msg.model_dump(),
         "tools_used": assistant_msg.tools_used,
@@ -501,14 +667,14 @@ def _ascii_slug(value: str) -> str:
 
 
 @app.get("/api/dossiers/{dossier_id}/preview.html", response_class=HTMLResponse)
-def preview_html(dossier_id: str) -> HTMLResponse:
-    state = _require_dossier(dossier_id)
+def preview_html(dossier_id: str, session: BetaSession = Depends(require_beta_session)) -> HTMLResponse:
+    state = _require_dossier(dossier_id, owner_id=session.owner_id)
     return HTMLResponse(content=render_dossier_html(state))
 
 
 @app.get("/api/dossiers/{dossier_id}/export.pdf")
-async def export_pdf(dossier_id: str) -> Response:
-    state = _require_dossier(dossier_id)
+async def export_pdf(dossier_id: str, session: BetaSession = Depends(require_beta_session)) -> Response:
+    state = _require_dossier(dossier_id, owner_id=session.owner_id)
     res = await export_dossier_pdf_async(state)
     safe_name = _ascii_slug(state.inputs.client_name)
     return Response(
@@ -519,8 +685,8 @@ async def export_pdf(dossier_id: str) -> Response:
 
 
 @app.get("/api/dossiers/{dossier_id}/export.xlsx")
-def export_xlsx(dossier_id: str) -> Response:
-    state = _require_dossier(dossier_id)
+def export_xlsx(dossier_id: str, session: BetaSession = Depends(require_beta_session)) -> Response:
+    state = _require_dossier(dossier_id, owner_id=session.owner_id)
     xlsx_bytes = export_dossier_excel(state)
     safe_name = _ascii_slug(state.inputs.client_name)
     return Response(

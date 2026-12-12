@@ -40,7 +40,10 @@ def count_pdf_pages(pdf_bytes: bytes) -> int:
 
 def _render_sync_worker(html_content: str) -> PdfExportResult:
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
+        browser = p.chromium.launch(
+            headless=True,
+            args=["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"],
+        )
         try:
             context = browser.new_context(viewport={"width": 1240, "height": 1754}, device_scale_factor=1.5)
             page = context.new_page()
@@ -91,7 +94,10 @@ async def export_dossier_pdf_async(state: DossieState) -> PdfExportResult:
     """Versão assíncrona nativa para rotas FastAPI."""
     html_content = render_dossier_html(state)
     async with async_playwright() as p:
-        browser = await p.chromium.launch(headless=True)
+        browser = await p.chromium.launch(
+            headless=True,
+            args=["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"],
+        )
         try:
             context = await browser.new_context(viewport={"width": 1240, "height": 1754}, device_scale_factor=1.5)
             page = await context.new_page()

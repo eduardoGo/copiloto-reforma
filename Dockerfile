@@ -1,11 +1,17 @@
-FROM python:3.12-slim
+FROM python:3.12-slim-bookworm
 
 WORKDIR /app
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libatomic1 ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
 
 COPY pyproject.toml ./
 COPY app ./app
 
-RUN pip install --no-cache-dir . && playwright install --with-deps chromium
+RUN pip install --no-cache-dir . \
+    && playwright install --with-deps chromium \
+    && rm -rf /var/lib/apt/lists/*
 
 COPY web ./web
 COPY public_samples ./public_samples

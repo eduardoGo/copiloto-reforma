@@ -37,25 +37,26 @@ def test_caso1_valores_exatos_prototipo():
     assert sh_hoje.year_2033.amount == 539_215.0
 
     sh_ofx = _row_by_key(state, "simples_hibrido_ofx")
-    assert sh_ofx.year_2027.amount == 346_552.0
-    assert sh_ofx.year_2029.amount == 359_338.0
-    assert sh_ofx.year_2033.amount == 474_415.0
+    # Aluguel R$ 84k tem redutor de 70% na LC 214/2025 (~3,15% em 2027 / ~8,1% em 2033)
+    assert sh_ofx.year_2027.amount == 352_726.0
+    assert sh_ofx.year_2029.amount == 366_482.0
+    assert sh_ofx.year_2033.amount == 490_291.0
 
     # Lucro Presumido e Lucro Real em 2027/2033
     lp = _row_by_key(state, "lucro_presumido")
     assert lp.year_2026.amount == 487_668.0
-    assert lp.year_2027.amount == 555_528.0
-    assert lp.year_2033.amount == 675_408.0
+    assert lp.year_2027.amount == 561_702.0
+    assert lp.year_2033.amount == 691_284.0
 
     lr = _row_by_key(state, "lucro_real")
-    assert lr.year_2027.amount == 511_328.0
-    assert lr.year_2033.amount == 631_208.0
+    assert lr.year_2027.amount == 517_502.0
+    assert lr.year_2033.amount == 647_084.0
 
     # OFX e Cola B2B
     assert calc.ofx_summary.eligible_total_annual == 240_000.0
-    assert calc.ofx_summary.credit_2027_annual == 25_200.0
-    assert calc.ofx_summary.credit_2033_annual == 64_800.0
-    assert calc.kpis[0].value_formatted == "R$ 94.192 a R$ 119.392"
+    assert calc.ofx_summary.credit_2027_annual == 19_026.0
+    assert calc.ofx_summary.credit_2033_annual == 48_924.0
+    assert calc.kpis[0].value_formatted == "R$ 100.366 a R$ 119.392"
     assert calc.b2b_pricing.simples_invoice_value == 10_220.0
     assert calc.b2b_pricing.simples_client_credit == 224.0
     assert calc.b2b_pricing.simples_net_cost == 9_996.0
@@ -75,24 +76,25 @@ def test_caso2_valores_exatos_prototipo():
     assert lp_hoje.year_2027.amount == 1_196_568.0
     assert lp_hoje.year_2033.amount == 1_125_600.0
 
+    # Locação pátio R$ 96k tem redutor de 70% na LC 214/2025 (~3,15% em 2027 / ~8,1% em 2033)
     lp_ofx = _row_by_key(state, "lucro_presumido_ofx")
-    assert lp_ofx.year_2027.amount == 1_146_168.0
-    assert lp_ofx.year_2033.amount == 996_000.0
+    assert lp_ofx.year_2027.amount == 1_153_224.0
+    assert lp_ofx.year_2033.amount == 1_014_144.0
 
     lr_hoje = _row_by_key(state, "lucro_real_hoje")
     assert lr_hoje.year_2027.amount == 1_096_728.0
     assert lr_hoje.year_2033.amount == 1_025_760.0
 
     lr_ofx = _row_by_key(state, "lucro_real_ofx")
-    assert lr_ofx.year_2027.amount == 1_046_328.0
-    assert lr_ofx.year_2033.amount == 896_160.0
+    assert lr_ofx.year_2027.amount == 1_053_384.0
+    assert lr_ofx.year_2033.amount == 914_304.0
 
     simples = _row_by_key(state, "simples_nacional")
     assert simples.is_ineligible is True
 
     assert calc.savings_decomposition.irpj_csll_savings_annual == 99_840.0
-    assert calc.savings_decomposition.total_savings_2027 == 150_240.0
-    assert calc.savings_decomposition.total_savings_2033 == 229_440.0
+    assert calc.savings_decomposition.total_savings_2027 == 143_184.0
+    assert calc.savings_decomposition.total_savings_2033 == 211_296.0
     assert calc.suppliers_summary.renegotiation_potential_2027 == 77_688.0
     assert calc.split_payment.estimated_working_capital == 85_000.0
 
@@ -134,6 +136,26 @@ def test_ativar_item_descartado_entra_no_calculo():
 
     calc = calculate_dossier(inputs_mod)
     assert calc.ofx_summary.eligible_total_annual == 282_000.0
-    assert calc.ofx_summary.credit_2027_annual == 29_610.0
+    assert calc.ofx_summary.credit_2027_annual == 23_436.0
     assert "Gastos pessoais" not in calc.discarded_summary
+
+
+def test_reducao_setorial_60_e_30_reduz_cbs_saida():
+    base = build_demo_caso1()
+    calc_padrao = calculate_dossier(base.inputs)
+
+    inp_60 = copy.deepcopy(base.inputs)
+    inp_60.sector_reduction_pct = 60
+    calc_60 = calculate_dossier(inp_60)
+
+    inp_30 = copy.deepcopy(base.inputs)
+    inp_30.sector_reduction_pct = 30
+    calc_30 = calculate_dossier(inp_30)
+
+    lp_padrao = next(r for r in calc_padrao.regime_rows if r.regime_key == "lucro_presumido").year_2027.amount
+    lp_30 = next(r for r in calc_30.regime_rows if r.regime_key == "lucro_presumido").year_2027.amount
+    lp_60 = next(r for r in calc_60.regime_rows if r.regime_key == "lucro_presumido").year_2027.amount
+
+    assert lp_60 < lp_30 < lp_padrao
+    assert calc_60.b2b_pricing.competitor_cbs_value < calc_30.b2b_pricing.competitor_cbs_value < calc_padrao.b2b_pricing.competitor_cbs_value
 

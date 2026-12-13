@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Relatório da Reforma Tributária · Workspace do Contador</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20261213a" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261213b" />
 </head>
 <body>
   <div class="beta-gate-overlay hidden" id="betaGateOverlay" role="dialog" aria-modal="true" aria-labelledby="betaGateTitle">
@@ -67,7 +67,7 @@
     <button type="button" class="step-btn" data-step="2" id="stepBtn2">
       <span class="step-num">2</span>
       <span>Classificar Extrato</span>
-      <span class="step-badge" id="step2Badge">0</span>
+      <span class="step-badge hidden" id="step2Badge"></span>
     </button>
     <span class="step-arrow">→</span>
     <button type="button" class="step-btn" data-step="3" id="stepBtn3">
@@ -96,7 +96,7 @@
 
         <div class="s1-intro">
           <h2>Como você quer começar?</h2>
-          <p>Escolha testar em 1 clique com um exemplo pronto <strong>ou</strong> suba os arquivos de uma empresa real.</p>
+          <p>Escolha testar em 1 clique com um exemplo pronto <strong>ou</strong> simule uma empresa real (com ou sem arquivos).</p>
         </div>
 
         <div class="s1-choice-grid">
@@ -117,7 +117,7 @@
               </button>
               <button type="button" class="demo-choice-card highlight" id="btnLoadCaso3">
                 <div class="demo-choice-title">Exemplo 3 · Comércio Modelo (com pendências)</div>
-                <div class="demo-choice-sub">Arquivos públicos reais · Pendências do extrato + alerta ICMS-ST</div>
+                <div class="demo-choice-sub">Amostra parcial de 6 XMLs públicos + extrato anônimo · Pendências e ICMS-ST</div>
               </button>
             </div>
           </div>
@@ -129,10 +129,10 @@
           </div>
 
           <div class="card upload-card">
-            <span class="option-pill navy">Opção B · Dados reais</span>
+            <span class="option-pill navy">Opção B · Dados reais (upload opcional)</span>
             <h3>Analisar uma empresa real</h3>
             <p class="card-desc">
-              Envie as notas fiscais (XML) e o extrato bancário (OFX ou CSV) para cruzar o que já tem nota e listar o que precisa da sua conferência.
+              Suba XMLs + extrato OFX/CSV para auditoria completa de créditos, <strong>ou deixe os arquivos vazios</strong> para gerar o dossiê direcional em 30s apenas com os números abaixo.
             </p>
             <div class="privacy-strip">
               <strong>Sigilo e privacidade:</strong> anonimização LGPD ligada por padrão, ambiente isolado por código e exclusão em 1 clique.
@@ -172,6 +172,25 @@
               </div>
               <div class="field-row">
                 <label class="field">
+                  <span>Redução Setorial na CBS/IBS (LC 214/2025)</span>
+                  <select id="upSectorReduction">
+                    <option value="0">Alíquota Padrão (100%)</option>
+                    <option value="60">Redução 60% (Saúde, Educação, Agro — LC 214)</option>
+                    <option value="30">Redução 30% (Profissões Regulamentadas)</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>Extrato referente a</span>
+                  <select id="upFactor">
+                    <option value="12">1 mês (anualiza ×12)</option>
+                    <option value="4">3 meses (anualiza ×4)</option>
+                    <option value="2">6 meses (anualiza ×2)</option>
+                    <option value="1">12 meses (ano inteiro)</option>
+                  </select>
+                </label>
+              </div>
+              <div class="field-row">
+                <label class="field">
                   <span>Faturamento Anual (R$)</span>
                   <input type="number" id="upRevenue" value="1800000" min="10000" step="1000" required />
                 </label>
@@ -186,16 +205,12 @@
               </div>
               <div class="field-row">
                 <label class="field">
-                  <span>Período do extrato (12 = 1 mês, 1 = ano inteiro)</span>
-                  <input type="number" id="upFactor" value="12" min="1" max="24" step="1" />
-                </label>
-                <label class="field">
-                  <span>Notas fiscais (XML) e extrato bancário (OFX ou CSV)</span>
+                  <span>Notas fiscais (XML) e extrato bancário (OFX ou CSV) — <em>opcional</em></span>
                   <input type="file" id="upFiles" multiple accept=".xml,.ofx,.csv" />
                 </label>
               </div>
               <div class="form-actions-end">
-                <button type="submit" class="btn-primary">Processar Arquivos e Avançar →</button>
+                <button type="submit" class="btn-primary">Gerar Diagnóstico e Avançar →</button>
               </div>
             </form>
           </div>
@@ -275,7 +290,7 @@
             <form id="classifyForm" class="classify-form">
               <label class="field">
                 <span>O que é este pagamento? (fornecedor, finalidade e se tem Nota Fiscal)</span>
-                <textarea id="classifyNoteInput" rows="3" placeholder="Ex.: Pagamento para oficina mecânica pelo conserto do caminhão de entrega, com NFS-e emitida contra o CNPJ..."></textarea>
+                <textarea id="classifyNoteInput" rows="2" placeholder="Ex.: Pagamento para oficina mecânica pelo conserto do caminhão de entrega, com NFS-e emitida contra o CNPJ..."></textarea>
               </label>
               <button type="submit" class="btn-primary full" id="btnAskSuggestion">Pedir sugestão da IA</button>
             </form>
@@ -311,7 +326,7 @@
         <button type="button" class="btn-outline" id="btnBackStep1">← Voltar aos Arquivos</button>
         <div class="s2-footer-right">
           <div class="s2-footer-preview">
-            <span class="mini-label">Prévia de impacto em 2027</span>
+            <span class="mini-label">Economia estimada em 2027</span>
             <strong id="s2PreviewHint">—</strong>
           </div>
           <button type="button" class="btn-primary s2-footer-cta" id="btnGoStep3">Ver Relatório Final →</button>
@@ -454,6 +469,6 @@
     </section>
   </main>
 
-  <script src="/static/app.js?v=20261213a"></script>
+  <script src="/static/app.js?v=20261213b"></script>
 </body>
 </html>

@@ -233,19 +233,42 @@ def render_dossier_html(state: DossieState) -> str:
         if inp.anonymization_active
         else '<span class="badge badge-lgpd">Modo nominal (interno)</span>'
     )
+    demo_badge = (
+        '<span class="badge badge-demo">EXEMPLO ILUSTRATIVO · DADOS FICTÍCIOS</span>'
+        if inp.is_demo_example
+        else ""
+    )
 
     badge_container = (
-        f'<div class="header-badges"><div class="badge-row">{rel_badge}{lgpd_badge}</div></div>'
+        f'<div class="header-badges">{demo_badge}<div class="badge-row">{rel_badge}{lgpd_badge}</div></div>'
         if is_simples
-        else f'<div class="badge-row">{rel_badge}{lgpd_badge}</div>'
+        else f'<div class="badge-row">{demo_badge}{rel_badge}{lgpd_badge}</div>'
     )
 
     # Raio-X da operação
-    rev_m = f"R$ {inp.annual_revenue / 12:,.0f}".replace(",", ".") + " mil/mês" if inp.annual_revenue >= 12_000 else ""
-    rev_k_month = f"R$ {int(round(inp.annual_revenue / 12_000))} mil/mês"
+    rev_k_month = (
+        f"R$ {int(round(inp.annual_revenue / 12_000))} mil/mês"
+        if inp.annual_revenue >= 120_000
+        else f"{fmt_brl(inp.annual_revenue / 12)}/mês"
+    )
     ofx_tot_str = fmt_brl(calc.ofx_summary.eligible_total_annual)
     cbs_str = f"{inp.cbs_rate_2027 * 100:.1f}%".replace(".", ",")
     iva_str = f"{inp.iva_rate_2033 * 100:.1f}%".replace(".", ",")
+    sector_label = {"servicos": "Serviços", "comercio": "Comércio", "industria": "Indústria"}.get(
+        inp.sector, inp.sector.title()
+    )
+
+    reduction_html = ""
+    if inp.sector_reduction_pct > 0:
+        eff_cbs = f"{inp.cbs_rate_2027 * (1.0 - inp.sector_reduction_pct / 100.0) * 100:.2f}%".replace(".", ",")
+        red_label = (
+            "Saúde, Educação, Agro — LC 214"
+            if inp.sector_reduction_pct == 60
+            else "Profissões Regulamentadas — LC 214"
+        )
+        reduction_html = (
+            f' <span class="sep">|</span> Redutor setorial: <strong>-{inp.sector_reduction_pct}% ({red_label} · CBS saída {eff_cbs})</strong>'
+        )
 
     if is_simples:
         fator_r_pct = f"{round(calc.fator_r * 100)}%"
@@ -255,13 +278,21 @@ def render_dossier_html(state: DossieState) -> str:
             f'<span class="sep">|</span> Folha + Pró-labore: <strong>{fmt_brl(inp.annual_payroll)}/ano</strong> ({fator_r_pct} → Anexo {calc.simples_anexo} / Fator R) '
             f'<span class="sep">|</span> Compras atuais com NF: <strong>{fmt_brl(inp.purchases_with_nf)}/ano</strong> '
             f'<span class="sep">|</span> Gastos operacionais sem NF achados no banco (OFX): <strong>{ofx_tot_str}/ano</strong> '
-            f'<span class="sep">|</span> Referência legal: <strong>CBS {cbs_str}</strong> em 2027 (Senado, dez/2026) e <strong>IVA pleno {iva_str}</strong> em 2033.'
+            f'<span class="sep">|</span> Referência legal: <strong>CBS {cbs_str}</strong> em 2027 (Res. Senado nº 61/2026) e <strong>IVA pleno {iva_str}</strong> em 2033.{reduction_html}'
         )
     else:
         cmv_reg = inp.cmv_total * (1.0 - inp.cmv_simples_share)
         cmv_simp = inp.cmv_total * inp.cmv_simples_share
-        cmv_reg_str = f"R$ {cmv_reg / 1_000_000:.3f}M".replace(".", ",")
-        cmv_simp_str = f"R$ {int(round(cmv_simp / 1000))} mil"
+        cmv_reg_str = (
+            f"R$ {cmv_reg / 1_000_000:.3f}M".replace(".", ",")
+            if cmv_reg >= 1_000_000
+            else fmt_brl(cmv_reg)
+        )
+        cmv_simp_str = (
+            f"R$ {int(round(cmv_simp / 1000))} mil"
+            if cmv_simp >= 10_000
+            else fmt_brl(cmv_simp)
+        )
         margin_pct = f"{(inp.lair_annual / inp.annual_revenue) * 100:.1f}%".replace(".", ",")
         ceiling_note = " — acima do teto do Simples" if not calc.simples_eligible else ""
         premises_html = (
@@ -270,8 +301,16 @@ def render_dossier_html(state: DossieState) -> str:
             f'<span class="sep">|</span> Despesas com NF: <strong>{fmt_brl(inp.purchases_with_nf)}/ano</strong> '
             f'<span class="sep">|</span> Despesas sem NF no banco (OFX): <strong>{ofx_tot_str}/ano</strong> '
             f'<span class="sep">|</span> Folha + encargos: <strong>{fmt_brl(inp.annual_payroll)}/ano</strong> '
-            f'<span class="sep">|</span> Lucro antes do IR: <strong>{fmt_brl(inp.lair_annual)}/ano</strong> (margem {margin_pct}).'
+            f'<span class="sep">|</span> Lucro antes do IR: <strong>{fmt_brl(inp.lair_annual)}/ano</strong> (margem {margin_pct}).{reduction_html}'
         )
+
+    if inp.is_quick_simulation:
+        premises_html += (
+            '<div class="sim-notice"><strong>Simulação direcional sem arquivos:</strong> '
+            'baseada nos parâmetros informados na Etapa 1 — suba XMLs e extrato OFX/CSV depois para auditar créditos nota a nota.</div>'
+        )
+    elif inp.partial_sample_note:
+        premises_html += f'<div class="sim-notice"><strong>Nota da amostra:</strong> {_e(inp.partial_sample_note)}</div>'
 
     # KPIs
     kpi_cards_html = []
@@ -490,9 +529,9 @@ def render_dossier_html(state: DossieState) -> str:
                   <span class="compare-tag">Vantagem Líquida</span>
                 </div>
                 <div class="compare-line"><span>Valor fechado na Nota Fiscal</span><strong>{fmt_brl(bp.simples_invoice_value)}</strong></div>
-                <div class="compare-line"><span>Imposto pago no DAS ({bp.simples_das_rate:.2f}%)</span><span>{fmt_brl(bp.simples_das_paid)}</span></div>
+                <div class="compare-line"><span>Imposto pago no DAS ({f"{bp.simples_das_rate:.2f}".replace(".", ",")}%)</span><span>{fmt_brl(bp.simples_das_paid)}</span></div>
                 <div class="compare-line"><span>Desembolso bruto do cliente na fatura</span><strong>{fmt_brl(bp.simples_invoice_value)}</strong></div>
-                <div class="compare-line credit"><span>(-) Crédito transferido no DAS (~{bp.simples_credit_transfer_pct:.2f}%)</span><span>- {fmt_brl(bp.simples_client_credit)}</span></div>
+                <div class="compare-line credit"><span>(-) Crédito transferido no DAS (~{f"{bp.simples_credit_transfer_pct:.2f}".replace(".", ",")}%)</span><span>- {fmt_brl(bp.simples_client_credit)}</span></div>
                 <div class="compare-result">
                   <span>Custo real pro cliente:</span>
                   <span>{fmt_brl(bp.simples_net_cost)}</span>
@@ -500,7 +539,7 @@ def render_dossier_html(state: DossieState) -> str:
                 <div class="compare-foot">Empata e ganha a venda mantendo sua carga reduzida!</div>
               </div>
             </div>
-            """.replace(".", ",", 0)  # formatting preserved cleanly
+            """
         )
         sec_num += 1
 
@@ -513,23 +552,27 @@ def render_dossier_html(state: DossieState) -> str:
             if sup.simples_annual_purchases >= 10_000
             else f"{fmt_brl(sup.simples_annual_purchases)}/ano"
         )
+        sup_word = "fornecedor" if sup.supplier_count == 1 else "fornecedores"
+        sup_rate_27_str = f"{sup.credit_transfer_rate_2027:.1f}".replace(".", ",")
+        sup_share_str = f"{sup.simples_share_pct:.0f}"
+        sup_disc_str = f"{sup.discount_needed_pct:.0f}"
         page2_sections.append(
             f"""
             <div class="section-title" style="margin-top: 8px;">{sec_num}. Raio-X de Compras (Fornecedores) e Alerta de Fluxo de Caixa</div>
             <div class="dual-grid">
               <div class="info-card indigo">
-                <div class="info-card-title">Fornecedores no Simples Padrão ({sup.simples_share_pct:.0f}% = {sup_amt_k})</div>
+                <div class="info-card-title">Fornecedores no Simples Padrão ({sup_share_str}% = {sup_amt_k})</div>
                 <p>
-                  Dos {cmv_m} em compras de mercadorias, {sup.simples_share_pct:.0f}% ({sup_amt_k} em {sup.supplier_count} fornecedores) vêm de empresas no Simples Padrão, que transferem apenas <strong>~{sup.credit_transfer_rate_2027:.1f}% de crédito em 2027</strong> em vez de {cbs_str}.
+                  Dos {cmv_m} em compras de mercadorias, {sup_share_str}% ({sup_amt_k} em {sup.supplier_count} {sup_word}) vêm de empresas no Simples Padrão, que transferem apenas <strong>~{sup_rate_27_str}% de crédito em 2027</strong> em vez de {cbs_str}.
                 </p>
                 <div class="info-highlight">
-                  Potencial extra de economia: até <strong>{fmt_brl(sup.renegotiation_potential_2027)}/ano em 2027</strong> renegociando ~{sup.discount_needed_pct:.0f}% de desconto em itens substituíveis ou migrando parte para fornecedores no Regime Regular.
+                  Potencial extra de economia: até <strong>{fmt_brl(sup.renegotiation_potential_2027)}/ano em 2027</strong> renegociando ~{sup_disc_str}% de desconto em itens substituíveis ou migrando parte para fornecedores no Regime Regular.
                 </div>
               </div>
               <div class="info-card amber">
-                <div class="info-card-title">Alerta de Caixa: Split Payment (2º semestre/2027)</div>
+                <div class="info-card-title">Alerta de Caixa: Split Payment (piloto 2027 / obrig. 2028)</div>
                 <p>
-                  Quando o pagamento automático na fonte começar (Pix, TED, boleto), a parcela de CBS das vendas deixa de ficar ~{sp.float_days} dias no caixa da empresa antes do vencimento da guia.
+                  Com a entrada gradual do pagamento automático na fonte (piloto em 2027 / obrigatório em 2028 via Pix, TED e boleto), a parcela de CBS das vendas deixa de ficar ~{sp.float_days} dias no caixa antes do vencimento da guia.
                 </p>
                 <div class="info-highlight">
                   Capital de giro extra estimado: <strong>~{fmt_brl(sp.estimated_working_capital)}</strong> (mitigável casando prazos de recebimento e exigindo notas de entrada no mesmo dia).
@@ -551,14 +594,14 @@ def render_dossier_html(state: DossieState) -> str:
             else:
                 factor_lines.append(
                     f'<li><strong>{_e(fac.title)} (-{fac.points_deducted} pts):</strong> '
-                    f'{_e(fac.why_happens)} Levante o estoque em 31/12/2026 e confira a aba <code class="tag">Excecoes_ST</code> do Excel (Decreto 13.194/2026).</li>'
+                    f'{_e(fac.why_happens)} Confira os itens na aba <code class="tag">Excecoes_ST</code> do Excel e, à parte, organize a memória item a item do estoque em 31/12/2026 para o <strong>crédito presumido de CBS</strong> (transição PIS/Cofins — art. 606, Decreto 13.194/2026).</li>'
                 )
         if not factor_lines:
             st_pct = f"{round(inp.icms_st_sales_share * 100)}%"
             ctx = f" ({_e(inp.icms_st_context_note)})" if inp.icms_st_context_note else ""
             factor_lines.append(
                 f'<li><strong>{st_pct} das vendas com histórico de ICMS-ST{ctx}:</strong> '
-                f'documentos isolados na aba <code class="tag">Excecoes_ST</code> do Excel para apuração de estoque em 31/12/2026 (Decreto 13.194/2026).</li>'
+                f'documentos isolados na aba <code class="tag">Excecoes_ST</code> do Excel para apuração comparativa de ICMS 2026–2028 (transição ICMS→IBS inicia em 2029); memória item a item em 31/12/2026 aplica-se ao crédito presumido de CBS (art. 606, Decreto 13.194/2026).</li>'
             )
         factors_html = "".join(factor_lines)
         page2_sections.append(
@@ -681,6 +724,8 @@ def render_dossier_html(state: DossieState) -> str:
     .badge-green {{ background: var(--gain-bg); color: var(--gain); border: 1px solid var(--accent-border); }}
     .badge-amber-green {{ background: #FEFCE8; color: #A16207; border: 1px solid #FDE047; }}
     .badge-lgpd {{ background: #F1F5F9; color: var(--text-muted); border: 1px solid #CBD5E1; }}
+    .badge-demo {{ background: #EFF6FF; color: #1D4ED8; border: 1px solid #93C5FD; font-size: 8.4px; letter-spacing: 0.3px; }}
+    .sim-notice {{ margin-top: 5px; padding: 4px 7px; border-radius: 4px; background: #FFFBEB; border: 1px solid #FDE68A; color: #92400E; font-size: 9px; line-height: 1.32; }}
     .meta-strip {{
       display: flex; justify-content: space-between; align-items: center; margin-top: 7px; padding-top: 6px;
       border-top: 1px solid var(--border); font-size: 9.7px; color: var(--text-muted); gap: 8px; flex-wrap: nowrap;
@@ -797,7 +842,7 @@ def render_dossier_html(state: DossieState) -> str:
             {badge_container}
           </div>
           <div class="meta-strip">
-            <span><strong>Cliente:</strong> {_e(inp.client_name)} ({_e(inp.sector.title())} · {_e(inp.uf)})</span>
+            <span><strong>Cliente:</strong> {_e(inp.client_name)} ({_e(sector_label)} · {_e(inp.uf)})</span>
             <span><strong>{meta_decision_label}</strong> {_e(inp.decision_window)}</span>
             <span><strong>Base:</strong> {_e(inp.data_base_label)}</span>
           </div>

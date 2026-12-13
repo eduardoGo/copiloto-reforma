@@ -66,15 +66,19 @@ def _aggregate_ofx(inputs: DossieInputs) -> OfxSummary:
     groups_map: dict[tuple[str, str], dict] = {}
     eligible_total = 0.0
     potential_total = 0.0
+    credit_2027_total = 0.0
+    credit_2033_total = 0.0
     eligible_count = 0
     review_count = 0
     discarded_total = 0.0
     pending_total = 0.0
+    pending_credit_2027_total = 0.0
     pending_count = 0
 
     for item in inputs.ofx_items:
         if item.status == "conciliado_xml":
             continue
+        factor = getattr(item, "credit_rate_factor", 1.0)
         if item.status == "elegivel" or item.active:
             eligible_count += 1
         elif item.status == "revisao" and not item.active:
@@ -83,6 +87,10 @@ def _aggregate_ofx(inputs: DossieInputs) -> OfxSummary:
         if item.active:
             eligible_total += item.annual_amount
             potential_total += item.annual_amount
+            item_c27 = item.annual_amount * inputs.cbs_rate_2027 * factor
+            item_c33 = item.annual_amount * inputs.iva_rate_2033 * factor
+            credit_2027_total += item_c27
+            credit_2033_total += item_c33
             key = (item.category, item.group_label)
             if key not in groups_map:
                 groups_map[key] = {
@@ -91,10 +99,14 @@ def _aggregate_ofx(inputs: DossieInputs) -> OfxSummary:
                     "pattern_tag": item.pattern_tag,
                     "item_ids": [],
                     "annual_amount": 0.0,
+                    "credit_2027": 0.0,
+                    "credit_2033": 0.0,
                     "active": True,
                 }
             groups_map[key]["item_ids"].append(item.id)
             groups_map[key]["annual_amount"] += item.annual_amount
+            groups_map[key]["credit_2027"] += item_c27
+            groups_map[key]["credit_2033"] += item_c33
             groups_map[key]["active"] = True
         else:
             if item.status == "elegivel":
@@ -107,12 +119,15 @@ def _aggregate_ofx(inputs: DossieInputs) -> OfxSummary:
                         "pattern_tag": item.pattern_tag,
                         "item_ids": [],
                         "annual_amount": 0.0,
+                        "credit_2027": 0.0,
+                        "credit_2033": 0.0,
                         "active": False,
                     }
                 groups_map[key]["item_ids"].append(item.id)
                 groups_map[key]["annual_amount"] += item.annual_amount
             elif item.status == "revisao":
                 pending_total += item.annual_amount
+                pending_credit_2027_total += item.annual_amount * inputs.cbs_rate_2027 * factor
                 pending_count += 1
             elif item.status == "descartado":
                 discarded_total += item.annual_amount
@@ -120,8 +135,8 @@ def _aggregate_ofx(inputs: DossieInputs) -> OfxSummary:
     groups: list[OfxGroupRow] = []
     for g in sorted(groups_map.values(), key=lambda x: x["annual_amount"], reverse=True):
         amt = g["annual_amount"]
-        c27 = amt * inputs.cbs_rate_2027 if g["active"] else 0.0
-        c33 = amt * inputs.iva_rate_2033 if g["active"] else 0.0
+        c27 = g["credit_2027"] if g["active"] else 0.0
+        c33 = g["credit_2033"] if g["active"] else 0.0
         groups.append(
             OfxGroupRow(
                 category=g["category"],
@@ -138,13 +153,13 @@ def _aggregate_ofx(inputs: DossieInputs) -> OfxSummary:
     return OfxSummary(
         eligible_total_annual=round(eligible_total, 2),
         potential_total_annual=round(potential_total, 2),
-        credit_2027_annual=round(eligible_total * inputs.cbs_rate_2027, 2),
-        credit_2033_annual=round(eligible_total * inputs.iva_rate_2033, 2),
+        credit_2027_annual=round(credit_2027_total, 2),
+        credit_2033_annual=round(credit_2033_total, 2),
         eligible_item_count=eligible_count,
         review_item_count=review_count,
         discarded_total_annual=round(discarded_total, 2),
         pending_total_annual=round(pending_total, 2),
-        pending_credit_2027_annual=round(pending_total * inputs.cbs_rate_2027, 2),
+        pending_credit_2027_annual=round(pending_credit_2027_total, 2),
         pending_item_count=pending_count,
         groups=groups,
     )
@@ -177,6 +192,12 @@ def calculate_dossier(inputs: DossieInputs) -> CalculatedDossier:
     anexo, fator_r = _resolve_simples_anexo(inputs)
     ofx_summary = _aggregate_ofx(inputs)
     ofx_active = ofx_summary.eligible_total_annual
+    ofx_weighted_base = sum(
+        it.annual_amount * getattr(it, "credit_rate_factor", 1.0)
+        for it in inputs.ofx_items
+        if it.active and it.status != "conciliado_xml"
+    )
+    output_rate_factor = max(0.0, 1.0 - (inputs.sector_reduction_pct / 100.0))
 
     include_inss = (
         inputs.include_inss_in_table
@@ -189,7 +210,7 @@ def calculate_dossier(inputs: DossieInputs) -> CalculatedDossier:
     cmv_regular = inputs.cmv_total * (1.0 - inputs.cmv_simples_share)
     cmv_simples = inputs.cmv_total * inputs.cmv_simples_share
     base_credits_xml = cmv_regular + inputs.purchases_with_nf
-    base_credits_with_ofx = base_credits_xml + ofx_active
+    base_credits_with_ofx = base_credits_xml + ofx_weighted_base
 
     # 1. Simples Nacional (Padrão e Híbrido)
     das_annual, das_eff_rate, bracket = compute_simples_das(revenue, anexo)
@@ -216,7 +237,8 @@ def calculate_dossier(inputs: DossieInputs) -> CalculatedDossier:
             iva_rate = inputs.iva_rate_2033
             das_residual_factor = 1.0 - simples_pis_cofins_share - simples_local_share
         das_residual = das_annual * max(0.0, das_residual_factor)
-        iva_net = max(0.0, (revenue - credit_base) * iva_rate)
+        iva_gross = revenue * iva_rate * output_rate_factor
+        iva_net = max(0.0, iva_gross - (credit_base * iva_rate))
         return round(das_residual + iva_net)
 
     # 2. Tributos locais e IRPJ/CSLL (Presumido vs Real)
@@ -242,9 +264,7 @@ def calculate_dossier(inputs: DossieInputs) -> CalculatedDossier:
             else:
                 # No Lucro Real atual, PIS/COFINS 9,25% abate compras regulares + XMLs/despesas não cumulativas
                 non_cum_base = base_credits_xml + (ofx_active if inputs.sector == "servicos" else 0.0)
-                # Para serviços com ofx já formalizado no comparativo Regular ou comércio com créditos XML
                 pis_cofins = max(0.0, (revenue - non_cum_base) * 0.0925)
-                # Ajuste fino se houver base adicional 2026 não-OFX
             consumption = local_tax + pis_cofins
             return round(irpj_csll + inss_patronal + consumption)
 
@@ -258,7 +278,7 @@ def calculate_dossier(inputs: DossieInputs) -> CalculatedDossier:
             iva_rate = inputs.iva_rate_2033
             supp_credit = cmv_simples * supplier_credit_2033_rate
 
-        gross_iva = revenue * iva_rate * pass_through_factor
+        gross_iva = revenue * iva_rate * output_rate_factor * pass_through_factor
         input_credits = credit_base_regular * iva_rate + supp_credit
         net_iva = max(0.0, gross_iva - input_credits)
         return round(irpj_csll + inss_patronal + local_tax + net_iva)
@@ -529,7 +549,7 @@ def calculate_dossier(inputs: DossieInputs) -> CalculatedDossier:
             )
 
         # Split payment calculado abaixo também entra no KPI 3
-        cbs_gross_annual = revenue * inputs.cbs_rate_2027
+        cbs_gross_annual = revenue * inputs.cbs_rate_2027 * output_rate_factor
         float_capital = math.ceil((cbs_gross_annual * (inputs.split_payment_float_days / 360.0)) / 1000.0) * 1000.0
         if inputs.split_payment_float_days == 30 and cbs_gross_annual > 500_000:
             # Adiciona margem de 1 dia útil bancário (ex.: R$ 84k -> R$ 85k)
@@ -571,7 +591,7 @@ def calculate_dossier(inputs: DossieInputs) -> CalculatedDossier:
                 tone="neutral",
             ),
             KpiMetric(
-                label="Alerta de Caixa (Split Payment 2º sem/27)",
+                label="Alerta de Caixa (Split Payment · piloto 2027 / obrig. 2028)",
                 value_formatted=f"+{fmt_brl(float_capital)}",
                 subtext="capital de giro estimado p/ perda de float",
                 tone="alert",
@@ -589,7 +609,7 @@ def calculate_dossier(inputs: DossieInputs) -> CalculatedDossier:
 
     # 3. Cola Comercial B2B
     proposal = inputs.b2b_reference_proposal
-    comp_cbs = round(proposal * inputs.cbs_rate_2027, 2)
+    comp_cbs = round(proposal * inputs.cbs_rate_2027 * output_rate_factor, 2)
     comp_total = round(proposal + comp_cbs, 2)
     comp_credit = comp_cbs
     comp_net = proposal
@@ -633,7 +653,7 @@ def calculate_dossier(inputs: DossieInputs) -> CalculatedDossier:
     )
 
     # 5. Split Payment
-    cbs_gross = revenue * inputs.cbs_rate_2027
+    cbs_gross = revenue * inputs.cbs_rate_2027 * output_rate_factor
     if inputs.split_payment_float_days == 30 and cbs_gross > 500_000:
         est_wc = float(math.ceil(((cbs_gross / 12.0) + 100.0) / 1000.0) * 1000.0)
     else:
@@ -682,12 +702,12 @@ def calculate_dossier(inputs: DossieInputs) -> CalculatedDossier:
                 title=f"{st_penalty}% das vendas com ICMS-ST",
                 points_deducted=st_penalty,
                 why_happens=(
-                    f"Nas notas de revenda com CST 60 ou CSOSN 500, o imposto foi recolhido antes na cadeia{st_ctx}; "
-                    "por isso os XMLs trazem ICMS-ST zerado e não mostram quanto há em estoque."
+                    f"Itens com ICMS-ST{st_ctx} (CST 10/30/60/70 ou CSOSN 500) exigem tratamento separado "
+                    "na base e na apuração comparativa de ICMS 2026–2028 (a transição ICMS→IBS só começa em 2029)."
                 ),
                 how_to_improve=(
-                    "Faça o levantamento de estoque em 31/12/2026 e valide os itens isolados na aba "
-                    "Excecoes_ST da Planilha Excel anexa (Decreto 13.194/2026)."
+                    "Valide os itens isolados na aba Excecoes_ST do Excel e, à parte, prepare a memória item a item "
+                    "do estoque em 31/12/2026 para o crédito presumido de CBS (transição PIS/Cofins — art. 606, Decreto 13.194/2026)."
                 ),
                 action_type="check_excel_st",
             )
@@ -798,12 +818,13 @@ def generate_default_editorial(inputs: DossieInputs, calc: CalculatedDossier) ->
                 ),
             ],
             audit_footer=(
-                f"Cálculo de CBS/IBS compatível com o motor oficial da Receita Federal (LC 214/2025 · CBS "
-                f"{inputs.cbs_rate_2027 * 100:.1f}% em 2027). Memória de cálculo completa e lista nota a nota disponíveis na Planilha Excel Auditável anexa."
-            ).replace(".", ",")[:240],
+                f"Projeção direcional baseada na LC 214/2025 e CBS "
+                f"{f'{inputs.cbs_rate_2027 * 100:.1f}'.replace('.', ',')}% (Res. Senado nº 61/2026). "
+                "Memória de cálculo completa e lista nota a nota disponíveis na Planilha Excel Auditável anexa."
+            )[:240],
             page2_badge="Março/2027 · Foco em Margem",
             blocks=EditorialBlocksToggle(
-                show_ofx_table=True,
+                show_ofx_table=not inputs.is_quick_simulation,
                 show_b2b_pricing=(inputs.b2b_share_pct >= 20.0),
                 show_suppliers_and_split=False,
                 show_icms_st_guardrail=(inputs.icms_st_sales_share > 0 or len(inputs.icms_st_exceptions) > 0 or len(calc.reliability_factors) > 0),
@@ -855,8 +876,8 @@ def generate_default_editorial(inputs: DossieInputs, calc: CalculatedDossier) ->
         s2 = ActionStep(
             title=f"Exigir CT-e e NF-e/NFS-e nos {ofx_tot}/ano do extrato bancário (OFX):",
             body=(
-                f"Travar pagamentos de frete autônomo/transportadora, oficina e locação sem documento fiscal idôneo "
-                f"libera +{ofx_27_txt}/ano de crédito em 2027 (e +{ofx_33_txt}/ano em 2033) direto no fluxo de apuração."
+                f"Travar pagamentos de transportadora PJ (com CT-e), oficina e locação sem documento fiscal idôneo "
+                f"libera +{ofx_27_txt}/ano de crédito em 2027 (e +{ofx_33_txt}/ano em 2033) — autônomo PF/MEI segue art. 169."
             ),
         )
         page2_badge = "Virada Jan/2027 · Lucro Real + OFX"
@@ -909,7 +930,7 @@ def generate_default_editorial(inputs: DossieInputs, calc: CalculatedDossier) ->
         v_title = (
             "Recomendação: Manter Lucro Presumido + Formalizar Despesas do Extrato (OFX)"
             if has_material_ofx
-            else "Recomendação: Manter Lucro Presumido (aguardando revisão do extrato)"
+            else "Recomendação: Manter Lucro Presumido (simulação direcional)"
         )
         pend_clause = (
             f" {pend_n} itens pendentes ({pend_tot}/ano) permanecem fora do cálculo (R$ 0) até o aval."
@@ -939,8 +960,9 @@ def generate_default_editorial(inputs: DossieInputs, calc: CalculatedDossier) ->
                 f"(e +{ofx_33_txt}/ano em 2033) direto no fluxo de apuração."
             ),
         )
-        page2_badge = "Virada Jan/2027 · Otimização OFX" if has_material_ofx else "Virada Jan/2027 · Revisão OFX"
+        page2_badge = "Virada Jan/2027 · Otimização OFX" if has_material_ofx else "Virada Jan/2027 · Direcional"
 
+    sup_word = "fornecedor substituível" if inputs.simples_supplier_count == 1 else "fornecedores substituíveis"
     return EditorialConfig(
         verdict_eyebrow="Oportunidade de Ganho de Margem",
         verdict_title=v_title[:110],
@@ -952,18 +974,18 @@ def generate_default_editorial(inputs: DossieInputs, calc: CalculatedDossier) ->
             ActionStep(
                 title=f"Preparar reserva de {wc_str} de capital de giro e revisar fornecedores do Simples:",
                 body=(
-                    f"Formar colchão de liquidez até julho/2027 para a entrada escalonada do Split Payment e mapear cotações "
-                    f"alternativas pelo custo líquido pós-crédito nos {inputs.simples_supplier_count} fornecedores substituíveis."
+                    f"Formar colchão de liquidez para a entrada do Split Payment (piloto em 2027 / obrigatório em 2028) e "
+                    f"mapear cotações pelo custo líquido pós-crédito nos {inputs.simples_supplier_count} {sup_word}."
                 ),
             ),
         ],
         audit_footer=(
-            f"Projeção direcional baseada na LC 214/2025 e alíquota de referência da CBS de "
-            f"{cbs_str}% (Senado, dez/2026). Conferência item a item disponível na Planilha Excel Auditável anexa."
+            f"Projeção direcional baseada na LC 214/2025 e CBS "
+            f"{cbs_str}% (Res. Senado nº 61/2026). Conferência item a item disponível na Planilha Excel Auditável anexa."
         )[:240],
         page2_badge=page2_badge[:45],
         blocks=EditorialBlocksToggle(
-            show_ofx_table=True,
+            show_ofx_table=not inputs.is_quick_simulation,
             show_b2b_pricing=False,
             show_suppliers_and_split=True,
             show_icms_st_guardrail=(inputs.icms_st_sales_share > 0 or len(inputs.icms_st_exceptions) > 0 or len(calc.reliability_factors) > 0),

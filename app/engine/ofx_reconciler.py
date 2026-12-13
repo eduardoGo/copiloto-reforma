@@ -49,11 +49,11 @@ DISCARD_RULES: list[tuple[tuple[str, ...], str, str, str, str]] = [
 
 ELIGIBLE_RULES: list[tuple[tuple[str, ...], str, str, str, str]] = [
     (
-        ("aluguel", "imobiliaria", "imobiliária", "condominio", "condomínio", "patio", "pátio", "deposito", "depósito", "locacao", "locação"),
+        ("aluguel", "imobiliaria", "imobiliária", "patio", "pátio", "deposito", "depósito", "locacao", "locação"),
         "TED/PIX LOCACAO",
         "aluguel_pj",
-        "Aluguel comercial, pátio e condomínio",
-        "Locação de imóvel comercial PJ (exigir NF-e/recibo fiscal vinculado para tomar crédito na LC 214/2025).",
+        "Aluguel comercial PJ (redutor 70% LC 214)",
+        "Locação de imóvel comercial PJ com redutor de 70% na alíquota de CBS/IBS (LC 214/2025: ~3,15% em 2027 / ~8,1% em 2033).",
     ),
     (
         ("saas", "software", "cloud", "aws", "google workspace", "adobe", "microsoft", "erp", "sistema"),
@@ -256,6 +256,7 @@ def reconcile_ofx_with_xmls(
                     status="elegivel",
                     legal_reason=reason,
                     active=True,
+                    credit_rate_factor=0.30 if cat == "aluguel_pj" else 1.0,
                 )
             )
             continue

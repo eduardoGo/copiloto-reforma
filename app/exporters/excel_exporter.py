@@ -10,8 +10,8 @@ from openpyxl.utils import get_column_letter
 from app.models.dossie_state import DossieState
 
 
-BRL_FMT = 'R$ #,##0.00'
-PCT_FMT = '0.00%'
+BRL_FMT = '[$-416]R$ #,##0.00'
+PCT_FMT = '[$-416]0.0%'
 
 
 def _style_header(ws, hex_color: str = "0F2942") -> None:
@@ -42,23 +42,36 @@ def export_dossier_excel(state: DossieState) -> bytes:
     inp = state.inputs
     calc = state.calculated
 
+    sector_display = {"servicos": "Serviços", "comercio": "Comércio", "industria": "Indústria"}.get(
+        inp.sector, inp.sector
+    )
+    hide_fator_r = inp.sector == "comercio" and inp.annual_revenue > 4_800_000.0
+    payroll_obs = (
+        "Folha anual (Fator R não aplicável)"
+        if hide_fator_r
+        else f"Fator R = {calc.fator_r * 100:.1f}%".replace(".", ",")
+    )
+    cmv_simples_pct = f"{inp.cmv_simples_share * 100:.0f}% Simples Nacional"
+    cbs_pct_str = f"{inp.cbs_rate_2027 * 100:.1f}%".replace(".", ",")
+    iva_pct_str = f"{inp.iva_rate_2033 * 100:.1f}%".replace(".", ",")
+
     # 1. Resumo_Executivo
     ws1 = wb.active
     ws1.title = "Resumo_Executivo"
     ws1.append(["Campo", "Valor", "Observação"])
     rows_s1 = [
         ("Escritório (White-Label)", state.branding.office_name, state.branding.header_subtitle),
-        ("Cliente", inp.client_name, f"UF: {inp.uf} | Setor: {inp.sector}"),
+        ("Cliente", inp.client_name, f"UF: {inp.uf} | Setor: {sector_display}"),
         ("CNPJ", inp.cnpj, "Anonimização ativa (LGPD)" if inp.anonymization_active else "Modo nominal"),
         ("Regime Recomendado (2027)", calc.recommended_regime_label, state.editorial.verdict_title),
         ("Confiabilidade dos Dados", calc.reliability_score_pct / 100.0, calc.reliability_note or "Base consistente"),
         ("Faturamento Anual Base", inp.annual_revenue, inp.data_base_label),
-        ("Folha + Pró-labore Anual", inp.annual_payroll, f"Fator R = {calc.fator_r:.2%}"),
-        ("CMV / Compras com NF", inp.cmv_total + inp.purchases_with_nf, f"{inp.cmv_simples_share:.0%} Simples Nacional"),
+        ("Folha + Pró-labore Anual", inp.annual_payroll, payroll_obs),
+        ("CMV / Compras com NF", inp.cmv_total + inp.purchases_with_nf, cmv_simples_pct),
         ("OFX Elegível Ativo (Sem NF)", calc.ofx_summary.eligible_total_annual, "Despesas sem documento vinculado"),
-        ("Crédito OFX Estimado (2027)", calc.ofx_summary.credit_2027_annual, f"Alíquota CBS {inp.cbs_rate_2027:.1%}"),
-        ("Crédito OFX Estimado (2033)", calc.ofx_summary.credit_2033_annual, f"Alíquota IVA {inp.iva_rate_2033:.1%}"),
-        ("Capital de Giro Split Payment", calc.split_payment.estimated_working_capital, f"Float médio de {inp.split_payment_float_days} dias"),
+        ("Crédito OFX Estimado (2027)", calc.ofx_summary.credit_2027_annual, f"Alíquota CBS {cbs_pct_str}"),
+        ("Crédito OFX Estimado (2033)", calc.ofx_summary.credit_2033_annual, f"Alíquota IVA {iva_pct_str}"),
+        ("Capital de Giro Split Payment", calc.split_payment.estimated_working_capital, f"Float médio de {inp.split_payment_float_days} dias (piloto 2027 / obrig. 2028)"),
     ]
     for r in rows_s1:
         ws1.append(list(r))
@@ -101,8 +114,9 @@ def export_dossier_excel(state: DossieState) -> bytes:
         "Valor Anualizado", "Status", "Ativo no Dossiê", "Crédito 2027", "Crédito 2033", "Justificativa Legal"
     ])
     for item in inp.ofx_items:
-        c27 = round(item.annual_amount * inp.cbs_rate_2027, 2) if item.active else 0.0
-        c33 = round(item.annual_amount * inp.iva_rate_2033, 2) if item.active else 0.0
+        factor = getattr(item, "credit_rate_factor", 1.0)
+        c27 = round(item.annual_amount * inp.cbs_rate_2027 * factor, 2) if item.active else 0.0
+        c33 = round(item.annual_amount * inp.iva_rate_2033 * factor, 2) if item.active else 0.0
         reason_text = (
             f"{item.legal_reason} | Obs. contador: {item.accountant_note}"
             if item.accountant_note

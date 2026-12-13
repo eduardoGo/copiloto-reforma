@@ -144,6 +144,9 @@ class UploadMetadataPayload(BaseModel):
     iss_rate: float = Field(default=0.05, ge=0.0, le=0.05)
     lair_annual: float = Field(default=300_000.0, ge=0.0)
     annualize_ofx_factor: float = Field(default=1.0, gt=0.0, le=24.0)
+    sector_reduction_pct: Literal[0, 30, 60] = 0
+    is_demo_example: bool = False
+    partial_sample_note: str = Field(default="", max_length=220)
     anonymization_active: bool = True
 
 
@@ -189,6 +192,7 @@ def _process_uploaded_batch(
             transactions.extend(parse_bank_csv(raw))
             processed_ofx.append(fname_orig)
 
+    is_quick_sim = len(xml_docs) == 0 and len(transactions) == 0
     xml_summary = summarize_parsed_nfe_docs(xml_docs)
     factor = meta.annualize_ofx_factor
 
@@ -226,8 +230,11 @@ def _process_uploaded_batch(
         for s in xml_summary["simples_suppliers"]
     ]
 
-    skip_suffix = f" ({len(skipped_files)} ev. ignorado)" if skipped_files else ""
-    base_label = f"{len(xml_docs)} docs + {len(transactions)} lanç. OFX{skip_suffix}"[:48]
+    if is_quick_sim:
+        base_label = "Simulação direcional (sem arquivos)"
+    else:
+        skip_suffix = f" ({len(skipped_files)} ev. ignorado)" if skipped_files else ""
+        base_label = f"{len(xml_docs)} docs + {len(transactions)} lanç. OFX{skip_suffix}"[:48]
 
     inputs = DossieInputs(
         client_name=meta.client_name,
@@ -238,6 +245,10 @@ def _process_uploaded_batch(
         current_regime=meta.current_regime,  # type: ignore[arg-type]
         decision_window=meta.decision_window,
         data_base_label=base_label,
+        sector_reduction_pct=meta.sector_reduction_pct,
+        is_demo_example=meta.is_demo_example,
+        is_quick_simulation=is_quick_sim,
+        partial_sample_note=meta.partial_sample_note,
         annual_revenue=annual_rev,
         annual_payroll=meta.annual_payroll,
         cmv_total=cmv_total,
@@ -437,19 +448,24 @@ def create_or_reset_demo(
     elif case_id == "caso3":
         raw_files = _load_public_sample_files()
         meta = UploadMetadataPayload(
-            client_name="Comércio Modelo S/A (NF-e + Extrato)",
+            client_name="Comércio Modelo S/A (Amostra Pública)",
             cnpj="99.999.999/0001-91",
             sector="comercio",
             uf="SP",
             b2b_share_pct=90.0,
             current_regime="lucro_presumido",
             decision_window="Janeiro/2027",
-            annual_revenue=6_400_000.0,
-            annual_payroll=780_000.0,
-            icms_net_annual=396_800.0,
+            annual_revenue=42_000.0,
+            annual_payroll=6_000.0,
+            icms_net_annual=2_520.0,
             iss_rate=0.0,
-            lair_annual=384_000.0,
+            lair_annual=2_520.0,
             annualize_ofx_factor=12.0,
+            is_demo_example=True,
+            partial_sample_note=(
+                "Amostra parcial de 6 XMLs públicos SEFAZ + extrato anônimo de demonstração "
+                "(faturamento escalado à amostra; datas históricas preservadas como fixtures anônimos)."
+            ),
             anonymization_active=True,
         )
         state, _, _, _ = _process_uploaded_batch(meta, raw_files, owner_id=session.owner_id)

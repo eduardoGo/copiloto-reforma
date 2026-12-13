@@ -363,7 +363,8 @@ function renderOfxGroups(state) {
       const showCheckbox = mode === "checkbox";
       const showDecisionButtons = mode === "buttons";
       const canAskAi = item.status !== "conciliado_xml";
-      const cred27 = Math.round(item.annual_amount * rate2027);
+      const rateFactor = item.credit_rate_factor != null ? Number(item.credit_rate_factor) : 1.0;
+      const cred27 = Math.round(item.annual_amount * rate2027 * rateFactor);
 
       card.innerHTML = `
         <div class="ofx-item-top">
@@ -485,14 +486,19 @@ function renderStateToControls(state) {
   const pendTot = fmtBRL(ofxSum.pending_total_annual);
   const pendC27 = fmtBRL(ofxSum.pending_credit_2027_annual);
 
-  // Stepper badge
+  // Stepper badge (só mostra depois que o contador escolheu um exemplo ou subiu dados)
   const stepBadge = el("step2Badge");
-  if (pendN > 0) {
-    stepBadge.textContent = `${pendN} pendentes`;
-    stepBadge.classList.remove("clear");
+  if (!userHasPickedAnalysis) {
+    stepBadge.classList.add("hidden");
   } else {
-    stepBadge.textContent = "Tudo revisado";
-    stepBadge.classList.add("clear");
+    stepBadge.classList.remove("hidden");
+    if (pendN > 0) {
+      stepBadge.textContent = `${pendN} pendentes`;
+      stepBadge.classList.remove("clear");
+    } else {
+      stepBadge.textContent = "Tudo revisado";
+      stepBadge.classList.add("clear");
+    }
   }
 
   // Screen 1 returning banner summary
@@ -655,6 +661,63 @@ function renderCoverageControls(state) {
   }
 }
 
+function renderMarkdownSafe(raw) {
+  const inline = (line) =>
+    esc(line)
+      .replace(/`([^`]+)`/g, "<code>$1</code>")
+      .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+      .replace(/(^|[\s(])\*([^*\n]+?)\*(?=[\s.,;:!?)]|$)/g, "$1<em>$2</em>");
+
+  const lines = String(raw ?? "").replace(/\r\n/g, "\n").split("\n");
+  const out = [];
+  let listType = null;
+  const closeList = () => {
+    if (listType) {
+      out.push(`</${listType}>`);
+      listType = null;
+    }
+  };
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) {
+      closeList();
+      continue;
+    }
+    const hMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
+    if (hMatch) {
+      closeList();
+      const tag = hMatch[1].length <= 2 ? "h3" : "h4";
+      out.push(`<${tag}>${inline(hMatch[2])}</${tag}>`);
+      continue;
+    }
+    const ulMatch = trimmed.match(/^[-*•]\s+(.+)$/);
+    if (ulMatch) {
+      if (listType !== "ul") {
+        closeList();
+        out.push("<ul>");
+        listType = "ul";
+      }
+      out.push(`<li>${inline(ulMatch[1])}</li>`);
+      continue;
+    }
+    const olMatch = trimmed.match(/^\d+\.\s+(.+)$/);
+    if (olMatch) {
+      if (listType !== "ol") {
+        closeList();
+        out.push("<ol>");
+        listType = "ol";
+      }
+      out.push(`<li>${inline(olMatch[1])}</li>`);
+      continue;
+    }
+    closeList();
+    out.push(`<p>${inline(trimmed)}</p>`);
+  }
+  closeList();
+  return out.join("");
+}
+
 function renderChatHistory(history) {
   const feed = el("chatFeed");
   feed.innerHTML = "";
@@ -669,14 +732,14 @@ function renderChatHistory(history) {
     const div = document.createElement("div");
     div.className = `msg ${msg.role}`;
     if (msg.role === "assistant") {
-      const tools = (msg.tools_used || [])
+      const uniqueTools = [...new Set(msg.tools_used || [])];
+      const tools = uniqueTools
         .map((t) => `<span class="tool-pill action">${esc(TOOL_LABELS[t] || t)}</span>`)
         .join("");
       div.innerHTML = `<div class="msg-badges"><span class="tool-pill">Cálculo verificado</span>${tools}</div>`;
       const txt = document.createElement("div");
-      txt.innerHTML = esc(msg.content)
-        .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
-        .replace(/`([^`]+)`/g, '<code style="background:#e2e8f0;padding:1px 4px;border-radius:3px;font-size:11px;">$1</code>');
+      txt.className = "chat-md";
+      txt.innerHTML = renderMarkdownSafe(msg.content);
       div.appendChild(txt);
     } else {
       div.textContent = msg.content;
@@ -716,6 +779,9 @@ function renderSuggestionCard(sug) {
   const applyBtn = el("btnApplySuggestion");
   applyBtn.textContent = "Aplicar sugestão";
   applyBtn.disabled = false;
+  requestAnimationFrame(() => {
+    card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  });
 }
 
 async function loadDemo(caseId, targetStep = null, { markPicked = true } = {}) {
@@ -978,37 +1044,40 @@ function bindEvents() {
   });
   window.addEventListener("resize", applyPreviewScale);
 
-  // Screen 1 Upload
+  // Screen 1 Upload (ou Modo Rápido sem arquivos)
   el("uploadForm").addEventListener("submit", async (e) => {
     e.preventDefault();
     const formData = new FormData();
+    const filesList = el("upFiles").files;
+    const isQuickMode = !filesList || filesList.length === 0;
     const meta = {
       client_name: el("upClientName").value.trim(),
       cnpj: el("upCnpj").value.trim(),
       sector: el("upSector").value,
       uf: el("upUf").value.trim().toUpperCase(),
       current_regime: el("upRegime").value,
+      sector_reduction_pct: Number(el("upSectorReduction").value || 0),
       annual_revenue: Number(el("upRevenue").value),
       annual_payroll: Number(el("upPayroll").value),
       lair_annual: Number(el("upLair").value),
-      annualize_ofx_factor: Number(el("upFactor").value),
+      annualize_ofx_factor: Number(el("upFactor").value || 12),
       anonymization_active: el("toggleLgpd").checked,
     };
     formData.append("metadata_json", JSON.stringify(meta));
-    for (const file of el("upFiles").files) {
+    for (const file of filesList) {
       formData.append("files", file);
     }
-    setStatus("Processando arquivos...");
+    setStatus(isQuickMode ? "Gerando simulação direcional rápida..." : "Processando arquivos...");
     try {
       const created = await apiJson("/api/dossiers/upload", { method: "POST", body: formData });
       closeClassifierPanel();
       userHasPickedAnalysis = true;
       renderStateToControls(created);
       setStatus(`Relatório gerado para ${created.inputs.client_name}!`);
-      goToStep(2);
+      goToStep(isQuickMode ? 3 : 2);
     } catch (err) {
       alert(err.message);
-      setStatus("Falha ao processar arquivos.");
+      setStatus("Falha ao processar dados.");
     }
   });
 

@@ -45,6 +45,7 @@ def build_demo_caso1(branding_override: Optional[OfficeBranding] = None) -> Doss
         lair_annual=446_000.0,
         simples_supplier_count=2,
         icms_st_sales_share=0.0,
+        is_demo_example=True,
         ofx_items=[
             OfxAuditItem(
                 id="c1_ofx_aluguel",
@@ -52,11 +53,12 @@ def build_demo_caso1(branding_override: Optional[OfficeBranding] = None) -> Doss
                 raw_description="TED IMOBILIARIA PAULISTA ALUGUEL SALA 402",
                 pattern_tag="TED/PIX IMOBILIARIA",
                 category="aluguel_pj",
-                group_label="Aluguel comercial e condomínio",
+                group_label="Aluguel comercial PJ (redutor 70% LC 214)",
                 annual_amount=84_000.0,
                 status="elegivel",
-                legal_reason="Locação comercial paga a imobiliária PJ; gera crédito integral de CBS/IBS mediante NF/recibo fiscal vinculado.",
+                legal_reason="Locação comercial PJ com redutor de 70% na alíquota de CBS/IBS (LC 214/2025: ~3,15% em 2027 / ~8,1% em 2033). Condomínio não integra a base.",
                 active=True,
+                credit_rate_factor=0.30,
             ),
             OfxAuditItem(
                 id="c1_ofx_saas",
@@ -208,17 +210,18 @@ def build_demo_caso2(branding_override: Optional[OfficeBranding] = None) -> Doss
         icms_st_sales_share=0.11,
         icms_st_context_note="materiais elétricos",
         include_inss_in_table=False,
+        is_demo_example=True,
         ofx_items=[
             OfxAuditItem(
                 id="c2_ofx_fretes",
                 date="2026-06-08",
-                raw_description="PIX TRANSPORTES RODOVIARIO AUTONOMO FRETE SUL",
+                raw_description="PIX TRANSPORTADORA RODOVIARIA SUL FRETE CARGA",
                 pattern_tag="PIX TRANSPORTES",
                 category="fretes",
-                group_label="Fretes terceirizados sem CT-e vinculado",
+                group_label="Fretes de transportadora PJ sem CT-e vinculado",
                 annual_amount=192_000.0,
                 status="elegivel",
-                legal_reason="Fretes sobre vendas e transferências operacionais recuperam 10,5% (2027) a 27% (2033) mediante exigência de CT-e.",
+                legal_reason="Fretes contratados de transportadora PJ recuperam 10,5% (2027) a 27% (2033) mediante CT-e (autônomo PF/MEI segue crédito presumido do art. 169).",
                 active=True,
             ),
             OfxAuditItem(
@@ -239,11 +242,12 @@ def build_demo_caso2(branding_override: Optional[OfficeBranding] = None) -> Doss
                 raw_description="TED LOCACAO PATIO AUXILIAR PARQUE INDUSTRIAL",
                 pattern_tag="TED LOCACAO",
                 category="aluguel_pj",
-                group_label="Locação de pátio e depósito auxiliar",
+                group_label="Locação de pátio/depósito PJ (redutor 70% LC 214)",
                 annual_amount=96_000.0,
                 status="elegivel",
-                legal_reason="Locação operacional de pátio/depósito PJ é creditável com contrato e documento fiscal idôneo.",
+                legal_reason="Locação operacional de pátio/depósito PJ com redutor de 70% na alíquota de CBS/IBS (LC 214/2025: ~3,15% em 2027 / ~8,1% em 2033).",
                 active=True,
+                credit_rate_factor=0.30,
             ),
             OfxAuditItem(
                 id="c2_ofx_ti",
@@ -326,7 +330,7 @@ def build_demo_caso2(branding_override: Optional[OfficeBranding] = None) -> Doss
                 product_desc="Disjuntor Bipolar 32A Linha Elétrica (c/ ICMS-ST retido)",
                 value=584_200.0,
                 icms_st_value=64_262.0,
-                note="Separado para levantamento de estoque de abertura em 31/12/2026 (Decreto 13.194/2026).",
+                note="Isolado na aba Excecoes_ST para tratamento separado na base de ICMS 2026–2028 (transição ICMS→IBS inicia em 2029); memória item a item em 31/12/2026 aplica-se ao crédito presumido de CBS (art. 606, Dec. 13.194/2026).",
             ),
             IcmsStExceptionItem(
                 xml_key="41260618920340000155550010000151021000510244",

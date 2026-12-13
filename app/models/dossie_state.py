@@ -67,6 +67,7 @@ class OfxAuditItem(BaseModel):
     status: Literal["elegivel", "descartado", "revisao", "conciliado_xml"] = "elegivel"
     legal_reason: str = Field(..., min_length=2, max_length=220)
     active: bool = True
+    credit_rate_factor: float = Field(default=1.0, ge=0.0, le=1.0)
     decision_source: Literal["auto", "contador"] = "auto"
     accountant_note: Optional[str] = Field(default=None, max_length=220)
     matched_xml_key: Optional[str] = None
@@ -115,6 +116,10 @@ class DossieInputs(BaseModel):
     decision_window: str = Field(default="Março/2027 (Simples)", max_length=48)
     data_base_label: str = Field(default="12m (XMLs + PGDAS + OFX)", max_length=48)
     simples_anexo_override: Optional[Literal["I", "II", "III", "IV", "V"]] = None
+    sector_reduction_pct: Literal[0, 30, 60] = 0
+    is_demo_example: bool = False
+    is_quick_simulation: bool = False
+    partial_sample_note: str = Field(default="", max_length=220)
 
     annual_revenue: float = Field(..., gt=0.0)
     annual_payroll: float = Field(default=0.0, ge=0.0)

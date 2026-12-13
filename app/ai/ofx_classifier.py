@@ -46,10 +46,10 @@ _ELIGIBLE_CATEGORIES: list[tuple[re.Pattern[str], str, str, str]] = [
         "Verificar se o bem pertence à operação (não veículo particular de sócio) e exigir NF-e/NFS-e.",
     ),
     (
-        re.compile(r"(\baluguel|\bloca[çc][ãa]o|\bgalp[ãa]o|\bdep[óo]sito|\bescrit[óo]rio|\bsala\s+comercial|\bcondom[íi]nio|\bimobili[áa]ria)", re.IGNORECASE),
-        "Aluguel comercial (PJ)",
-        "Locação de imóvel ou equipamento comercial contratado de Pessoa Jurídica gera crédito pleno na LC 214/2025.",
-        "Confirmar que o locador é PJ (contribuinte regular) e há documento fiscal idôneo.",
+        re.compile(r"(\baluguel|\bloca[çc][ãa]o|\bgalp[ãa]o|\bdep[óo]sito|\bescrit[óo]rio|\bsala\s+comercial|\bimobili[áa]ria)", re.IGNORECASE),
+        "Aluguel comercial PJ (redutor 70% LC 214)",
+        "Locação de imóvel comercial PJ gera crédito com redutor de 70% na CBS/IBS (~3,15% em 2027 / ~8,1% em 2033). Condomínio não gera crédito.",
+        "Confirmar que o locador é PJ (contribuinte regular) e excluir taxa de condomínio da base.",
     ),
     (
         re.compile(r"(\bsoftware|\bsaas\b|\bsistema|\berp\b|\bnuvem\b|\bcloud\b|\bhospedagem|\binternet\b|\btelefonia|\benergia|\bluz\b|\b[áa]gua\b)", re.IGNORECASE),
@@ -222,7 +222,8 @@ def _try_llm_suggest(
         "O contador descreveu um lançamento bancário sem XML vinculado. "
         "Apenas SUGIRA se deve 'confirmar' (gera crédito CBS/IBS com NF), 'descartar' (sem crédito/vedado art. 57/PF/folha/tributo) "
         "ou 'pendente' (informação insuficiente). "
-        "Responda EXCLUSIVAMENTE em JSON válido com as chaves: "
+        "Responda EXCLUSIVAMENTE em JSON válido e em português do Brasil com acentuação ortográfica correta "
+        "(ex.: crédito, não, operação, manutenção, locação, jurídica) com as chaves: "
         '{"suggested_decision": "confirmar|descartar|pendente", "suggested_group_label": "<até 60 chars>", '
         '"legal_reason": "<até 200 chars>", "confidence": "alta|media|baixa", "caveat": "<até 160 chars>"}.\n\n'
         f"Setor da empresa: {state.inputs.sector}\n"

@@ -5,6 +5,8 @@ let currentStep = 1;
 let currentOfxFilter = "all";
 let selectedOfxItemId = null;
 let pendingSuggestion = null;
+let isAuthenticatedBeta = false;
+let userHasPickedAnalysis = false;
 
 const el = (id) => document.getElementById(id);
 
@@ -60,58 +62,40 @@ function hideBetaGate() {
   if (inp) inp.value = "";
 }
 
-function resetClientSelectToDemos() {
-  const sel = el("clientSelect");
-  if (!sel) return;
-  Array.from(sel.options).forEach((opt) => {
-    if (!opt.value.startsWith("demo:")) {
-      opt.remove();
-    }
-  });
-  sel.value = "demo:caso1";
+function updateTopbarVisibility() {
+  const chip = el("betaSessionChip");
+  const lgpdWrap = el("lgpdSwitchWrap");
+  const btnXlsx = el("btnDownloadXlsx");
+  const btnPdf = el("btnDownloadPdf");
+  const btnPurge = el("btnPurgeData");
+  const btnLogout = el("btnLogout");
+
+  if (chip) chip.classList.toggle("hidden", !(isAuthenticatedBeta && currentStep === 1));
+  if (lgpdWrap) lgpdWrap.classList.toggle("hidden", !(currentStep === 2 || currentStep === 3));
+  if (btnXlsx) btnXlsx.classList.toggle("hidden", currentStep !== 3);
+  if (btnPdf) btnPdf.classList.toggle("hidden", currentStep !== 3);
+  if (btnPurge) btnPurge.classList.toggle("hidden", !(currentStep === 1 || currentStep === 3));
+  if (btnLogout) btnLogout.classList.toggle("hidden", !isAuthenticatedBeta);
+}
+
+function updateReturningBanner() {
+  const banner = el("returningAnalysisBanner");
+  if (!banner) return;
+  banner.classList.toggle("hidden", !(userHasPickedAnalysis && currentState));
 }
 
 function applySessionUI(sess) {
   const chip = el("betaSessionChip");
-  const btnLogout = el("btnLogout");
-  const showAuth = Boolean(sess && sess.auth_required && sess.authenticated);
+  isAuthenticatedBeta = Boolean(sess && sess.auth_required && sess.authenticated);
   if (chip) {
-    if (showAuth) {
+    if (isAuthenticatedBeta) {
       const rem = sess.remaining_hours != null ? `${sess.remaining_hours}h restantes` : "Ativo";
       chip.textContent = `Beta · ${rem}`;
-      chip.classList.remove("hidden");
     } else {
       chip.textContent = "";
-      chip.classList.add("hidden");
     }
   }
-  if (btnLogout) {
-    btnLogout.classList.toggle("hidden", !showAuth);
-  }
-}
-
-async function syncSavedDossiersToSelect() {
-  try {
-    const list = await apiJson("/api/dossiers");
-    const sel = el("clientSelect");
-    if (!sel || !Array.isArray(list)) return;
-    for (const item of list) {
-      if (
-        item.id === "demo_caso1_simples" ||
-        item.id === "demo_caso2_presumido" ||
-        item.id === "demo_caso3_publico"
-      ) {
-        continue;
-      }
-      const optVal = `id:${item.id}`;
-      if (!Array.from(sel.options).some((o) => o.value === optVal)) {
-        const opt = document.createElement("option");
-        opt.value = optVal;
-        opt.textContent = item.client_name || item.id;
-        sel.appendChild(opt);
-      }
-    }
-  } catch {}
+  updateTopbarVisibility();
 }
 
 async function apiJson(url, options = {}) {
@@ -172,7 +156,19 @@ function goToStep(step) {
   document.querySelectorAll(".screen").forEach((s) => {
     s.classList.toggle("active", s.id === `screen-${currentStep}`);
   });
-  if (currentStep === 3) {
+  updateTopbarVisibility();
+  if (currentStep === 1) {
+    updateReturningBanner();
+    setStatus("Escolha um exemplo pronto ou suba os arquivos da empresa");
+  } else if (currentStep === 2) {
+    closeClassifierPanel();
+    if (currentState) {
+      setStatus(`${currentState.inputs.client_name} · Etapa 2: classifique as pendências do extrato`);
+    }
+  } else if (currentStep === 3) {
+    if (currentState) {
+      setStatus(`${currentState.inputs.client_name} · Pronto para baixar PDF e Excel`);
+    }
     requestAnimationFrame(() => applyPreviewScale());
   }
 }
@@ -227,65 +223,41 @@ function updateCharCounter(inputEl, counterId, maxLen) {
   el(counterId).textContent = `${inputEl.value.length}/${maxLen}`;
 }
 
-function syncClientSelect(state) {
-  const sel = el("clientSelect");
-  if (state.id === "demo_caso1_simples") {
-    sel.value = "demo:caso1";
-    return;
-  }
-  if (state.id === "demo_caso2_presumido") {
-    sel.value = "demo:caso2";
-    return;
-  }
-  if (state.id === "demo_caso3_publico") {
-    sel.value = "demo:caso3";
-    return;
-  }
-  const optVal = `id:${state.id}`;
-  let existing = Array.from(sel.options).find((o) => o.value === optVal);
-  if (!existing) {
-    existing = document.createElement("option");
-    existing.value = optVal;
-    existing.textContent = `${state.inputs.client_name}`;
-    sel.appendChild(existing);
-  }
-  sel.value = optVal;
-}
-
-function getDefaultSelectedItemId(state) {
-  const items = state.inputs.ofx_items || [];
-  if (selectedOfxItemId && items.some((it) => it.id === selectedOfxItemId && it.status !== "conciliado_xml")) {
-    return selectedOfxItemId;
-  }
-  const pendingSorted = items
-    .filter((it) => !it.active && it.status === "revisao")
-    .sort((a, b) => b.annual_amount - a.annual_amount);
-  if (pendingSorted.length) return pendingSorted[0].id;
-  const editableSorted = items
-    .filter((it) => it.status !== "conciliado_xml")
-    .sort((a, b) => b.annual_amount - a.annual_amount);
-  return editableSorted.length ? editableSorted[0].id : null;
-}
-
 function hideSuggestionCard() {
   pendingSuggestion = null;
-  el("suggestionResult").classList.add("hidden");
+  el("suggestionResult")?.classList.add("hidden");
+}
+
+function closeClassifierPanel() {
+  selectedOfxItemId = null;
+  hideSuggestionCard();
+  el("classifierPanel")?.classList.add("hidden");
+  el("s2Grid")?.classList.add("no-assistant");
+  document.querySelectorAll(".ofx-item").forEach((card) => {
+    card.classList.remove("selected");
+  });
 }
 
 function renderSelectedClassifierItem(state) {
   const box = el("selectedOfxBox");
   const btnAsk = el("btnAskSuggestion");
-  const item = (state.inputs.ofx_items || []).find((it) => it.id === selectedOfxItemId);
-  if (!item) {
-    box.innerHTML = "Nenhuma despesa editável selecionada na lista ao lado.";
-    btnAsk.disabled = true;
+  const panel = el("classifierPanel");
+  const grid = el("s2Grid");
+  const item = selectedOfxItemId
+    ? (state.inputs.ofx_items || []).find((it) => it.id === selectedOfxItemId)
+    : null;
+  if (!item || item.status === "conciliado_xml") {
+    panel?.classList.add("hidden");
+    grid?.classList.add("no-assistant");
+    if (btnAsk) btnAsk.disabled = true;
     return;
   }
-  btnAsk.disabled = item.status === "conciliado_xml";
+  panel?.classList.remove("hidden");
+  grid?.classList.remove("no-assistant");
+  if (btnAsk) btnAsk.disabled = false;
 
   let statusLabel = "Fora do cálculo (R$ 0)";
-  if (item.status === "conciliado_xml") statusLabel = "Já na Nota Fiscal · R$ 0 extra";
-  else if (item.active) statusLabel = item.decision_source === "contador" ? "Confirmada pelo contador" : "Elegível (regra geral)";
+  if (item.active) statusLabel = item.decision_source === "contador" ? "Confirmada pelo contador" : "Elegível (regra geral)";
   else if (item.status === "revisao") statusLabel = "Pendente · R$ 0 no cálculo";
 
   box.innerHTML = `
@@ -301,7 +273,7 @@ function renderSelectedClassifierItem(state) {
 function selectOfxItem(itemId, focusInput = false) {
   if (!currentState) return;
   const item = (currentState.inputs.ofx_items || []).find((it) => it.id === itemId);
-  if (!item) return;
+  if (!item || item.status === "conciliado_xml") return;
   if (selectedOfxItemId !== itemId) {
     hideSuggestionCard();
   }
@@ -310,11 +282,11 @@ function selectOfxItem(itemId, focusInput = false) {
     card.classList.toggle("selected", card.dataset.ofxCardId === itemId);
   });
   renderSelectedClassifierItem(currentState);
-  if (focusInput && item.status !== "conciliado_xml") {
+  if (focusInput) {
     if (window.innerWidth <= 900) {
-      el("classifierPanel").scrollIntoView({ behavior: "smooth", block: "start" });
+      el("classifierPanel")?.scrollIntoView({ behavior: "smooth", block: "start" });
     }
-    el("classifyNoteInput").focus();
+    el("classifyNoteInput")?.focus();
   }
 }
 
@@ -326,7 +298,6 @@ async function sendOfxDecision(itemId, bodyPayload, onError) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(bodyPayload),
     });
-    selectedOfxItemId = itemId;
     renderStateToControls(updated);
     setStatus(`Relatório atualizado — Crédito 2027: ${fmtBRL(updated.calculated.ofx_summary.credit_2027_annual)}/ano`);
   } catch (err) {
@@ -507,7 +478,6 @@ function renderOfxGroups(state) {
 function renderStateToControls(state) {
   currentState = state;
   el("toggleLgpd").checked = Boolean(state.inputs.anonymization_active);
-  syncClientSelect(state);
 
   const ofxSum = state.calculated.ofx_summary;
   const kpi0 = state.calculated.kpis[0] || { label: "Economia em 2027", value_formatted: "—", subtext: "" };
@@ -525,13 +495,13 @@ function renderStateToControls(state) {
     stepBadge.classList.add("clear");
   }
 
-  // Screen 1 current analysis summary
+  // Screen 1 returning banner summary
   el("s1ClientName").textContent = state.inputs.client_name;
   el("s1DataBase").textContent = state.inputs.data_base_label;
-  el("s1Eco27").textContent = kpi0.value_formatted;
-  el("s1PendingCount").textContent = pendN > 0 ? `${pendN} itens (${pendTot}/ano)` : "Nenhum item pendente";
+  el("s1PendingCount").textContent = pendN > 0 ? `${pendN} pendentes` : "tudo revisado";
+  updateReturningBanner();
 
-  // Screen 2 triage header (progress + confirmed + pending + discrete preview in CTA)
+  // Screen 2 triage header (progress + confirmed + pending) + bottom preview CTA
   const allItems = state.inputs.ofx_items || [];
   const contadorReviewed = allItems.filter(
     (it) => it.decision_source === "contador" && it.status !== "conciliado_xml"
@@ -548,7 +518,7 @@ function renderStateToControls(state) {
   el("s2PendingPotentialVal").textContent = pendN > 0 ? `até +${pendC27}/ano` : "R$ 0";
   el("s2PendingDisplay").textContent =
     pendN > 0 ? `${pendN} ${pendN === 1 ? "item pendente" : "itens pendentes"}` : "tudo classificado";
-  el("s2PreviewHint").textContent = `Prévia: ${kpi0.value_formatted}`;
+  el("s2PreviewHint").textContent = kpi0.value_formatted;
 
   const pendingBanner = el("pendingAlertBanner");
   if (pendingBanner) {
@@ -563,7 +533,6 @@ function renderStateToControls(state) {
     }
   }
 
-  selectedOfxItemId = getDefaultSelectedItemId(state);
   renderOfxGroups(state);
   renderSelectedClassifierItem(state);
 
@@ -749,21 +718,26 @@ function renderSuggestionCard(sug) {
   applyBtn.disabled = false;
 }
 
-async function loadDemo(caseId, targetStep = null) {
+async function loadDemo(caseId, targetStep = null, { markPicked = true } = {}) {
   setStatus("Carregando exemplo...");
-  hideSuggestionCard();
-  selectedOfxItemId = null;
+  closeClassifierPanel();
   const state = await apiJson(`/api/dossiers/demo/${caseId}`, { method: "POST" });
+  if (markPicked) userHasPickedAnalysis = true;
   renderStateToControls(state);
-  setStatus(`Pronto · ${state.inputs.client_name}`);
-  if (targetStep) goToStep(targetStep);
+  if (targetStep) {
+    goToStep(targetStep);
+  } else if (currentStep === 1) {
+    setStatus("Escolha um exemplo pronto ou suba os arquivos da empresa");
+  } else {
+    setStatus(`Pronto · ${state.inputs.client_name}`);
+  }
 }
 
 async function loadDossierById(id, targetStep = null) {
   setStatus("Carregando relatório...");
-  hideSuggestionCard();
-  selectedOfxItemId = null;
+  closeClassifierPanel();
   const state = await apiJson(`/api/dossiers/${id}`);
+  userHasPickedAnalysis = true;
   renderStateToControls(state);
   setStatus(`Pronto · ${state.inputs.client_name}`);
   if (targetStep) goToStep(targetStep);
@@ -795,8 +769,10 @@ function bindEvents() {
   });
   el("btnS1GoStep2").addEventListener("click", () => goToStep(2));
   el("btnS1GoStep3").addEventListener("click", () => goToStep(3));
+  el("btnBackStep1").addEventListener("click", () => goToStep(1));
   el("btnGoStep3").addEventListener("click", () => goToStep(3));
   el("btnBackStep2").addEventListener("click", () => goToStep(2));
+  el("btnCloseClassifier").addEventListener("click", () => closeClassifierPanel());
 
   // Screen 3 right tabs
   document.querySelectorAll("[data-s3tab]").forEach((btn) => {
@@ -818,15 +794,7 @@ function bindEvents() {
     });
   });
 
-  // Quick client selector & exports
-  el("clientSelect").addEventListener("change", (e) => {
-    const val = e.target.value;
-    if (val.startsWith("demo:")) {
-      loadDemo(val.split(":")[1]);
-    } else if (val.startsWith("id:")) {
-      loadDossierById(val.split(":")[1]);
-    }
-  });
+  // Quick demo cards & exports
   el("btnLoadCaso1").addEventListener("click", () => loadDemo("caso1", 2));
   el("btnLoadCaso2").addEventListener("click", () => loadDemo("caso2", 2));
   el("btnLoadCaso3").addEventListener("click", () => loadDemo("caso3", 2));
@@ -895,9 +863,8 @@ function bindEvents() {
           accountant_note: note || null,
         }),
       });
-      hideSuggestionCard();
       el("classifyNoteInput").value = "";
-      selectedOfxItemId = null; // avança para o próximo pendente automaticamente
+      closeClassifierPanel();
       renderStateToControls(updated);
       setStatus(`Classificação aplicada — Crédito 2027: ${fmtBRL(updated.calculated.ofx_summary.credit_2027_annual)}/ano`);
     } catch (err) {
@@ -1034,8 +1001,8 @@ function bindEvents() {
     setStatus("Processando arquivos...");
     try {
       const created = await apiJson("/api/dossiers/upload", { method: "POST", body: formData });
-      hideSuggestionCard();
-      selectedOfxItemId = null;
+      closeClassifierPanel();
+      userHasPickedAnalysis = true;
       renderStateToControls(created);
       setStatus(`Relatório gerado para ${created.inputs.client_name}!`);
       goToStep(2);
@@ -1065,9 +1032,9 @@ function bindEvents() {
       });
       applySessionUI(sess);
       hideBetaGate();
-      resetClientSelectToDemos();
-      await syncSavedDossiersToSelect();
-      await loadDemo("caso1");
+      userHasPickedAnalysis = false;
+      await loadDemo("caso1", null, { markPicked: false });
+      goToStep(1);
     } catch (err) {
       if (errEl) {
         errEl.textContent = err.message;
@@ -1083,7 +1050,8 @@ function bindEvents() {
       await fetch("/api/auth/logout", { method: "POST" });
     } catch {}
     currentState = null;
-    resetClientSelectToDemos();
+    userHasPickedAnalysis = false;
+    updateReturningBanner();
     applySessionUI({ auth_required: true, authenticated: false });
     setStatus("Sessão encerrada.");
     showBetaGate("");
@@ -1096,10 +1064,9 @@ function bindEvents() {
     setStatus("Apagando dados da sessão...");
     try {
       await apiJson("/api/session/data", { method: "DELETE" });
-      resetClientSelectToDemos();
-      selectedOfxItemId = null;
-      hideSuggestionCard();
-      await loadDemo("caso1", 1);
+      closeClassifierPanel();
+      userHasPickedAnalysis = false;
+      await loadDemo("caso1", 1, { markPicked: false });
       setStatus("Todos os dados e marca desta sessão foram apagados.");
       alert("Todos os dados e marca desta sessão foram apagados.");
     } catch (err) {
@@ -1126,8 +1093,8 @@ async function refreshSessionAndBoot() {
     return;
   }
   hideBetaGate();
-  await syncSavedDossiersToSelect();
-  await loadDemo("caso1");
+  userHasPickedAnalysis = false;
+  await loadDemo("caso1", null, { markPicked: false });
 }
 
 async function init() {

@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Relatório da Reforma Tributária · Workspace do Contador</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20261212b" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261213a" />
 </head>
 <body>
   <div class="beta-gate-overlay hidden" id="betaGateOverlay" role="dialog" aria-modal="true" aria-labelledby="betaGateTitle">
@@ -41,29 +41,18 @@
       <div class="app-logo">RT</div>
       <div>
         <div class="app-title">Relatório da Reforma Tributária</div>
-        <div class="app-sub" id="statusBar">Carregando análise...</div>
+        <div class="app-sub" id="statusBar">Escolha um exemplo pronto ou suba os arquivos da empresa</div>
       </div>
-    </div>
-
-    <div class="topbar-center">
-      <label class="client-picker">
-        <span>Empresa:</span>
-        <select id="clientSelect">
-          <option value="demo:caso1">Exemplo 1: Norte Digital (Serviços · Simples)</option>
-          <option value="demo:caso2">Exemplo 2: Distribuidora Horizonte (Atacado · Presumido)</option>
-          <option value="demo:caso3">Exemplo 3: Comércio Modelo (Presumido · c/ pendências e ICMS-ST)</option>
-        </select>
-      </label>
     </div>
 
     <div class="topbar-right">
       <span class="beta-session-chip hidden" id="betaSessionChip"></span>
-      <label class="lgpd-switch" title="Mascara nomes e CNPJs antes de enviar contexto para IA">
+      <label class="lgpd-switch hidden" id="lgpdSwitchWrap" title="Mascara nomes e CNPJs antes de enviar contexto para IA">
         <input type="checkbox" id="toggleLgpd" checked />
         <span>Ativar anonimização de cliente</span>
       </label>
-      <button type="button" class="btn-secondary" id="btnDownloadXlsx">Baixar Excel</button>
-      <button type="button" class="btn-primary" id="btnDownloadPdf">Baixar PDF</button>
+      <button type="button" class="btn-secondary hidden" id="btnDownloadXlsx">Baixar Excel</button>
+      <button type="button" class="btn-primary hidden" id="btnDownloadPdf">Baixar PDF</button>
       <button type="button" class="btn-danger-outline" id="btnPurgeData" title="Remove imediatamente seus arquivos, relatórios e marca desta sessão">Apagar meus dados</button>
       <button type="button" class="btn-outline hidden" id="btnLogout">Sair</button>
     </div>
@@ -90,118 +79,126 @@
   <main class="screens-wrap">
     <!-- ==================== TELA 1: ARQUIVOS E DADOS ==================== -->
     <section class="screen active" id="screen-1">
-      <div class="s1-grid">
-        <div class="s1-col">
-          <div class="card current-analysis-card" id="currentAnalysisCard">
-            <div class="card-head-row">
-              <h3>Análise Carregada Agora</h3>
-              <span class="pill-info" id="s1DataBase">—</span>
-            </div>
-            <div class="current-client-name" id="s1ClientName">Carregando...</div>
-            <div class="s1-mini-metrics">
-              <div>
-                <span class="mini-label">Impacto estimado em 2027</span>
-                <strong id="s1Eco27" class="text-gain">—</strong>
-              </div>
-              <div>
-                <span class="mini-label">Despesas aguardando revisão</span>
-                <strong id="s1PendingCount">—</strong>
-              </div>
-            </div>
-            <div class="s1-cta-row">
-              <button type="button" class="btn-primary" id="btnS1GoStep2">Ir para Classificação →</button>
-              <button type="button" class="btn-outline" id="btnS1GoStep3">Ver Relatório Final →</button>
-            </div>
+      <div class="s1-container">
+        <div class="s1-returning-banner hidden" id="returningAnalysisBanner">
+          <div class="s1-returning-info">
+            <span class="s1-returning-dot"></span>
+            <span>
+              Análise em andamento: <strong id="s1ClientName">—</strong>
+              <span class="s1-returning-meta">(<span id="s1DataBase">—</span> · <span id="s1PendingCount">—</span>)</span>
+            </span>
           </div>
-
-          <div class="card public-samples-card">
-            <h3>Exemplos Prontos para Testar</h3>
-            <p class="card-desc">
-              Escolha um dos 3 cenários abaixo para testar a classificação do extrato, o chat com IA e a exportação em PDF/Excel sem precisar subir nenhum arquivo:
-            </p>
-            <div class="btn-stack">
-              <button type="button" class="btn-outline full" id="btnLoadCaso1">
-                Exemplo 1 · Norte Digital (Serviços · Simples Nacional)
-              </button>
-              <button type="button" class="btn-outline full" id="btnLoadCaso2">
-                Exemplo 2 · Distribuidora Horizonte (Atacado · Presumido → Real)
-              </button>
-              <button type="button" class="btn-secondary full" id="btnLoadCaso3">
-                Exemplo 3 · Comércio Modelo (Presumido · c/ pendências e ICMS-ST)
-              </button>
-            </div>
+          <div class="s1-returning-actions">
+            <button type="button" class="btn-primary btn-sm" id="btnS1GoStep2">Continuar na Etapa 2 →</button>
+            <button type="button" class="btn-outline btn-sm" id="btnS1GoStep3">Ir ao Relatório →</button>
           </div>
         </div>
 
-        <div class="card upload-card">
-          <h3>Subir Arquivos de uma Nova Empresa</h3>
-          <p class="card-desc">
-            Envie as notas fiscais (XML) e o extrato bancário (OFX ou CSV) para cruzar o que já tem nota e listar o que precisa da sua conferência.
-          </p>
-          <div class="privacy-strip">
-            <strong>Sigilo e privacidade:</strong> experimente primeiro nos casos prontos ao lado (sem subir nada sigiloso) ou avalie junto com seus contadores usando dados reais — anonimização ligada por padrão, ambiente isolado e exclusão em 1 clique.
+        <div class="s1-intro">
+          <h2>Como você quer começar?</h2>
+          <p>Escolha testar em 1 clique com um exemplo pronto <strong>ou</strong> suba os arquivos de uma empresa real.</p>
+        </div>
+
+        <div class="s1-choice-grid">
+          <div class="card public-samples-card">
+            <span class="option-pill teal">Opção A · Sem subir arquivos</span>
+            <h3>Testar com um exemplo pronto</h3>
+            <p class="card-desc">
+              Clique em um dos 3 cenários abaixo para explorar a classificação do extrato, o chat com IA e a exportação em PDF/Excel imediatamente:
+            </p>
+            <div class="demo-cards-stack">
+              <button type="button" class="demo-choice-card" id="btnLoadCaso1">
+                <div class="demo-choice-title">Exemplo 1 · Norte Digital</div>
+                <div class="demo-choice-sub">Serviços B2B · Simples Nacional · Fator R e Preço Líquido B2B</div>
+              </button>
+              <button type="button" class="demo-choice-card" id="btnLoadCaso2">
+                <div class="demo-choice-title">Exemplo 2 · Distribuidora Horizonte</div>
+                <div class="demo-choice-sub">Atacado B2B · Presumido → Lucro Real + Split Payment</div>
+              </button>
+              <button type="button" class="demo-choice-card highlight" id="btnLoadCaso3">
+                <div class="demo-choice-title">Exemplo 3 · Comércio Modelo (com pendências)</div>
+                <div class="demo-choice-sub">Arquivos públicos reais · Pendências do extrato + alerta ICMS-ST</div>
+              </button>
+            </div>
           </div>
-          <form id="uploadForm" class="upload-form">
-            <div class="field-row">
-              <label class="field">
-                <span>Nome da Empresa Cliente</span>
-                <input type="text" id="upClientName" value="Empresa Exemplo Ltda." required />
-              </label>
-              <label class="field">
-                <span>CNPJ</span>
-                <input type="text" id="upCnpj" value="27.451.890/0001-12" />
-              </label>
+
+          <div class="s1-or-divider" aria-hidden="true">
+            <span class="s1-or-line"></span>
+            <span class="s1-or-pill">OU</span>
+            <span class="s1-or-line"></span>
+          </div>
+
+          <div class="card upload-card">
+            <span class="option-pill navy">Opção B · Dados reais</span>
+            <h3>Analisar uma empresa real</h3>
+            <p class="card-desc">
+              Envie as notas fiscais (XML) e o extrato bancário (OFX ou CSV) para cruzar o que já tem nota e listar o que precisa da sua conferência.
+            </p>
+            <div class="privacy-strip">
+              <strong>Sigilo e privacidade:</strong> anonimização LGPD ligada por padrão, ambiente isolado por código e exclusão em 1 clique.
             </div>
-            <div class="field-row">
-              <label class="field">
-                <span>Setor</span>
-                <select id="upSector">
-                  <option value="servicos">Serviços</option>
-                  <option value="comercio">Comércio / Atacado</option>
-                  <option value="industria">Indústria</option>
-                </select>
-              </label>
-              <label class="field">
-                <span>UF</span>
-                <input type="text" id="upUf" value="SP" maxlength="2" />
-              </label>
-              <label class="field">
-                <span>Regime Atual</span>
-                <select id="upRegime">
-                  <option value="simples_padrao">Simples Nacional</option>
-                  <option value="lucro_presumido">Lucro Presumido</option>
-                  <option value="lucro_real">Lucro Real</option>
-                </select>
-              </label>
-            </div>
-            <div class="field-row">
-              <label class="field">
-                <span>Faturamento Anual (R$)</span>
-                <input type="number" id="upRevenue" value="1800000" min="10000" step="1000" required />
-              </label>
-              <label class="field">
-                <span>Folha + Pró-labore Anual (R$)</span>
-                <input type="number" id="upPayroll" value="576000" min="0" step="1000" />
-              </label>
-              <label class="field">
-                <span>Lucro Antes IR (R$)</span>
-                <input type="number" id="upLair" value="446000" min="0" step="1000" />
-              </label>
-            </div>
-            <div class="field-row">
-              <label class="field">
-                <span>Período do extrato (12 = 1 mês, 1 = ano inteiro)</span>
-                <input type="number" id="upFactor" value="12" min="1" max="24" step="1" />
-              </label>
-              <label class="field">
-                <span>Notas fiscais (XML) e extrato bancário (OFX ou CSV)</span>
-                <input type="file" id="upFiles" multiple accept=".xml,.ofx,.csv" />
-              </label>
-            </div>
-            <div class="form-actions-end">
-              <button type="submit" class="btn-primary">Processar Arquivos e Avançar →</button>
-            </div>
-          </form>
+            <form id="uploadForm" class="upload-form">
+              <div class="field-row">
+                <label class="field">
+                  <span>Nome da Empresa Cliente</span>
+                  <input type="text" id="upClientName" value="Empresa Exemplo Ltda." required />
+                </label>
+                <label class="field">
+                  <span>CNPJ</span>
+                  <input type="text" id="upCnpj" value="27.451.890/0001-12" />
+                </label>
+              </div>
+              <div class="field-row">
+                <label class="field">
+                  <span>Setor</span>
+                  <select id="upSector">
+                    <option value="servicos">Serviços</option>
+                    <option value="comercio">Comércio / Atacado</option>
+                    <option value="industria">Indústria</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>UF</span>
+                  <input type="text" id="upUf" value="SP" maxlength="2" />
+                </label>
+                <label class="field">
+                  <span>Regime Atual</span>
+                  <select id="upRegime">
+                    <option value="simples_padrao">Simples Nacional</option>
+                    <option value="lucro_presumido">Lucro Presumido</option>
+                    <option value="lucro_real">Lucro Real</option>
+                  </select>
+                </label>
+              </div>
+              <div class="field-row">
+                <label class="field">
+                  <span>Faturamento Anual (R$)</span>
+                  <input type="number" id="upRevenue" value="1800000" min="10000" step="1000" required />
+                </label>
+                <label class="field">
+                  <span>Folha + Pró-labore Anual (R$)</span>
+                  <input type="number" id="upPayroll" value="576000" min="0" step="1000" />
+                </label>
+                <label class="field">
+                  <span>Lucro Antes IR (R$)</span>
+                  <input type="number" id="upLair" value="446000" min="0" step="1000" />
+                </label>
+              </div>
+              <div class="field-row">
+                <label class="field">
+                  <span>Período do extrato (12 = 1 mês, 1 = ano inteiro)</span>
+                  <input type="number" id="upFactor" value="12" min="1" max="24" step="1" />
+                </label>
+                <label class="field">
+                  <span>Notas fiscais (XML) e extrato bancário (OFX ou CSV)</span>
+                  <input type="file" id="upFiles" multiple accept=".xml,.ofx,.csv" />
+                </label>
+              </div>
+              <div class="form-actions-end">
+                <button type="submit" class="btn-primary">Processar Arquivos e Avançar →</button>
+              </div>
+            </form>
+          </div>
         </div>
       </div>
     </section>
@@ -231,19 +228,14 @@
           <strong id="s2PendingPotentialVal" class="text-amber">R$ 0</strong>
           <small id="s2PendingDisplay">0 pendentes</small>
         </div>
-
-        <button type="button" class="btn-primary s2-cta" id="btnGoStep3">
-          <span>Ver Relatório Final →</span>
-          <small id="s2PreviewHint">Prévia: —</small>
-        </button>
       </div>
 
-      <div class="s2-grid">
+      <div class="s2-grid no-assistant" id="s2Grid">
         <section class="panel" id="ofxTriagePanel">
           <div class="panel-head-toolbar">
             <div>
               <h4>Lançamentos do Extrato Bancário</h4>
-              <p class="panel-sub">Clique em um item para revisar ou pedir sugestão da IA ao lado.</p>
+              <p class="panel-sub">Confirme, descarte ou clique em <strong>Pedir sugestão da IA</strong> para abrir o assistente ao lado.</p>
             </div>
             <div class="filter-pills" id="ofxFilterBar">
               <button type="button" class="filter-pill active" data-filter="all">Todas</button>
@@ -257,13 +249,13 @@
           </div>
         </section>
 
-        <aside class="panel" id="classifierPanel">
+        <aside class="panel hidden" id="classifierPanel">
           <div class="chat-header">
             <div>
               <h4>Assistente de Classificação</h4>
               <p>Explique do que se trata a despesa. A IA sugere incluir ou descartar, mas nada muda sem o seu clique.</p>
             </div>
-            <span class="ai-badge amber">Apenas sugestão</span>
+            <button type="button" class="btn-mini" id="btnCloseClassifier">Fechar ✕</button>
           </div>
           <div class="panel-scroll-body classifier-body">
             <div class="selected-ofx-box" id="selectedOfxBox">
@@ -313,6 +305,17 @@
             </div>
           </div>
         </aside>
+      </div>
+
+      <div class="s2-footer-bar">
+        <button type="button" class="btn-outline" id="btnBackStep1">← Voltar aos Arquivos</button>
+        <div class="s2-footer-right">
+          <div class="s2-footer-preview">
+            <span class="mini-label">Prévia de impacto em 2027</span>
+            <strong id="s2PreviewHint">—</strong>
+          </div>
+          <button type="button" class="btn-primary s2-footer-cta" id="btnGoStep3">Ver Relatório Final →</button>
+        </div>
       </div>
     </section>
 
@@ -451,6 +454,6 @@
     </section>
   </main>
 
-  <script src="/static/app.js?v=20261212b"></script>
+  <script src="/static/app.js?v=20261213a"></script>
 </body>
 </html>

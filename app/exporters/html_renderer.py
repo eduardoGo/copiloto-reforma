@@ -344,9 +344,10 @@ def render_dossier_html(state: DossieState) -> str:
         for row in calc.regime_rows:
             tr_cls = ' class="row-recommended"' if row.is_recommended else ""
             pill = f' <span class="pill-rec">{_e(row.recommended_pill)}</span>' if row.is_recommended else ""
+            mat_pill = f' <span class="pill-mat">{_e(row.materiality_note)}</span>' if row.materiality_note else ""
             tbody_rows.append(
                 f"<tr{tr_cls}>"
-                f"<td>{_e(row.label)}{pill}</td>"
+                f"<td>{_e(row.label)}{pill}{mat_pill}</td>"
                 f"{_fmt_year_cell(row.year_2026, row.is_recommended, inp.annual_revenue)}"
                 f"{_fmt_year_cell(row.year_2027, row.is_recommended, inp.annual_revenue)}"
                 f"{_fmt_year_cell(row.year_2029, row.is_recommended, inp.annual_revenue)}"
@@ -383,9 +384,10 @@ def render_dossier_html(state: DossieState) -> str:
                 continue
             tr_cls = ' class="row-recommended"' if row.is_recommended else ""
             pill = f' <span class="pill-rec">{_e(row.recommended_pill)}</span>' if row.is_recommended else ""
+            mat_pill = f' <span class="pill-mat">{_e(row.materiality_note)}</span>' if row.materiality_note else ""
             tbody_rows.append(
                 f"<tr{tr_cls}>"
-                f"<td>{_e(row.label)}{pill}</td>"
+                f"<td>{_e(row.label)}{pill}{mat_pill}</td>"
                 f"{_fmt_year_cell(row.year_2026, row.is_recommended, inp.annual_revenue)}"
                 f"{_fmt_year_cell(row.year_2027, row.is_recommended, inp.annual_revenue)}"
                 f"{_fmt_year_cell(row.year_2033, row.is_recommended, inp.annual_revenue)}"
@@ -742,6 +744,10 @@ def render_dossier_html(state: DossieState) -> str:
       background: var(--accent-soft); border: 1.5px solid var(--gain); border-left: 5px solid var(--gain);
       border-radius: 7px; padding: 10px 13px; margin-bottom: 10px;
     }}
+    .verdict-card.indifference {{
+      background: var(--warn-bg); border-color: #F59E0B; border-left-color: #D97706;
+    }}
+    .verdict-card.indifference .verdict-eyebrow {{ color: #B45309; }}
     .verdict-eyebrow {{ font-size: 9px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.7px; color: var(--gain); margin-bottom: 3px; }}
     .verdict-title {{ font-size: 13.5px; font-weight: 800; color: var(--primary); line-height: 1.25; margin-bottom: 4px; }}
     .verdict-desc {{ font-size: 10.3px; color: var(--text); line-height: 1.42; }}
@@ -776,6 +782,7 @@ def render_dossier_html(state: DossieState) -> str:
     .pct {{ display: block; font-size: 8.6px; color: var(--text-light); font-weight: 500; }}
     tr.row-recommended .pct {{ color: var(--gain); font-weight: 600; }}
     .pill-rec {{ display: inline-block; background: var(--gain); color: #FFFFFF; font-size: 8px; font-weight: 800; padding: 1.5px 5px; border-radius: 4px; text-transform: uppercase; margin-left: 5px; vertical-align: middle; }}
+    .pill-mat {{ display: inline-block; background: #FEF3C7; color: #92400E; border: 1px solid #FCD34D; font-size: 7.8px; font-weight: 700; padding: 1px 5px; border-radius: 4px; margin-left: 5px; vertical-align: middle; }}
     .table-note {{ font-size: 9.1px; color: var(--text-muted); background: var(--bg-neutral); border: 1px solid var(--border); border-radius: 5px; padding: 5px 8px; margin-bottom: 9px; line-height: 1.35; }}
     .chart-box {{ border: 1px solid var(--border); border-radius: 7px; padding: 9px 11px 7px; background: #FFFFFF; }}
     .chart-header {{ display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 5px; }}
@@ -850,7 +857,7 @@ def render_dossier_html(state: DossieState) -> str:
 
         <div class="premises-bar">{premises_html}</div>
 
-        <div class="verdict-card">
+        <div class="verdict-card{' indifference' if calc.materiality.in_indifference_zone else ''}">
           <div class="verdict-eyebrow">{_e(ed.verdict_eyebrow)}</div>
           <div class="verdict-title">{_e(ed.verdict_title)}</div>
           <div class="verdict-desc">{_e(ed.verdict_desc)}</div>

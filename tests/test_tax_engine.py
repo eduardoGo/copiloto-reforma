@@ -159,3 +159,101 @@ def test_reducao_setorial_60_e_30_reduz_cbs_saida():
     assert lp_60 < lp_30 < lp_padrao
     assert calc_60.b2b_pricing.competitor_cbs_value < calc_30.b2b_pricing.competitor_cbs_value < calc_padrao.b2b_pricing.competitor_cbs_value
 
+
+def test_zona_amarela_presumido_para_real_mantem_presumido():
+    import io
+    from openpyxl import load_workbook
+    from app.engine.tax_engine import generate_default_editorial
+    from app.exporters.excel_exporter import export_dossier_excel
+    from app.exporters.html_renderer import render_dossier_html
+    from app.models.dossie_state import DossieInputs, DossieState, OfficeBranding
+
+    # Comércio R$ 6M/ano, LAIR R$ 480k -> economia IRPJ/CSLL = R$ 21.600/ano (0,36% < 1,0% e < R$ 36k)
+    inputs = DossieInputs(
+        client_name="Comércio Marginal Ltda.",
+        cnpj="11.222.333/0001-81",
+        sector="comercio",
+        uf="SP",
+        current_regime="lucro_presumido",
+        annual_revenue=6_000_000.0,
+        annual_payroll=600_000.0,
+        cmv_total=3_600_000.0,
+        icms_net_annual=300_000.0,
+        lair_annual=480_000.0,
+    )
+    calc = calculate_dossier(inputs)
+    ed = generate_default_editorial(inputs, calc)
+
+    assert calc.materiality.in_indifference_zone is True
+    assert calc.recommended_regime_key == "lucro_presumido_ofx"
+    assert calc.materiality.alternative_regime_key == "lucro_real_ofx"
+    assert calc.materiality.marginal_savings_2027 == 21_600.0
+    assert calc.materiality.marginal_savings_pct == 0.36
+    assert "Manter Lucro Presumido" in ed.verdict_title
+    assert "economia marginal não compensa o custo de migração" in ed.verdict_title
+    assert "R$ 21.600/ano" in ed.verdict_desc
+
+    lp_row = next(r for r in calc.regime_rows if r.regime_key == "lucro_presumido_ofx")
+    lr_row = next(r for r in calc.regime_rows if r.regime_key == "lucro_real_ofx")
+    assert lp_row.is_recommended is True
+    assert lp_row.recommended_pill == "RECOMENDADO (Custo-Benefício)"
+    assert lr_row.is_recommended is False
+    assert lr_row.materiality_note == "Economia abaixo do piso de materialidade"
+
+    state = DossieState(
+        case_template="presumido_real",
+        branding=OfficeBranding(),
+        inputs=inputs,
+        calculated=calc,
+        editorial=ed,
+    )
+    html = render_dossier_html(state)
+    assert "verdict-card indifference" in html
+    assert "RECOMENDADO (Custo-Benefício)" in html
+    assert "Economia abaixo do piso de materialidade" in html
+
+    wb = load_workbook(io.BytesIO(export_dossier_excel(state)))
+    ws = wb["Memoria_Calculo"]
+    excel_rows = list(ws.iter_rows(min_row=2, values_only=True))
+    lp_excel = next(r for r in excel_rows if "Lucro Presumido" in str(r[0]) and r[5] != "Não")
+    lr_excel = next(r for r in excel_rows if "Lucro Real" in str(r[0]) and "Economia abaixo" in str(r[6]))
+    assert lp_excel[5] == "Sim (Custo-Benefício)"
+    assert lr_excel[6] == "Economia abaixo do piso de materialidade"
+
+
+def test_zona_amarela_simples_padrao_para_hibrido_cita_b2b():
+    from app.engine.tax_engine import generate_default_editorial
+    from app.models.dossie_state import DossieInputs
+
+    # Comércio Simples R$ 1,5M/ano (Anexo I) com compras altas (R$ 1,35M) e ICMS regular -> Híbrido economiza ~R$ 5,6k/ano (< R$ 18k)
+    inputs = DossieInputs(
+        client_name="Varejo Pequeno Ltda.",
+        cnpj="22.333.444/0001-01",
+        sector="comercio",
+        uf="SP",
+        current_regime="simples_padrao",
+        annual_revenue=1_500_000.0,
+        annual_payroll=180_000.0,
+        cmv_total=1_350_000.0,
+        icms_net_annual=90_000.0,
+        lair_annual=120_000.0,
+    )
+    calc = calculate_dossier(inputs)
+    ed = generate_default_editorial(inputs, calc)
+
+    assert calc.materiality.in_indifference_zone is True
+    assert calc.recommended_regime_key == "simples_padrao"
+    assert calc.materiality.alternative_regime_key == "simples_hibrido_ofx"
+    assert calc.materiality.min_brl_required == 18_000.0
+    assert "Manter Simples Nacional Padrão" in ed.verdict_title
+    assert "salvo exigência comercial de clientes B2B por crédito integral" in ed.verdict_desc
+
+
+def test_casos_1_e_2_nao_entram_na_zona_amarela():
+    c1 = build_demo_caso1()
+    c2 = build_demo_caso2()
+    assert c1.calculated.materiality.in_indifference_zone is False
+    assert c1.calculated.recommended_regime_key == "simples_padrao"
+    assert c2.calculated.materiality.in_indifference_zone is False
+    assert c2.calculated.recommended_regime_key == "lucro_real_ofx"
+

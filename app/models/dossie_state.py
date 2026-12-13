@@ -196,6 +196,7 @@ class RegimeRow(BaseModel):
     is_ineligible: bool = False
     ineligible_reason: Optional[str] = None
     recommended_pill: str = "Recomendado"
+    materiality_note: Optional[str] = None
     year_2026: RegimeYearValue
     year_2027: RegimeYearValue
     year_2029: RegimeYearValue
@@ -278,6 +279,16 @@ class ReliabilityFactor(BaseModel):
     action_type: Literal["go_step2_pending", "check_excel_st"]
 
 
+class MaterialityCheck(BaseModel):
+    in_indifference_zone: bool = False
+    alternative_regime_key: Optional[str] = None
+    alternative_regime_label: Optional[str] = None
+    marginal_savings_2027: float = 0.0
+    marginal_savings_pct: float = 0.0
+    min_pct_required: float = 1.0
+    min_brl_required: float = 36_000.0
+
+
 class CalculatedDossier(BaseModel):
     layout_variant: Literal["simples_b2b", "presumido_real"]
     simples_eligible: bool
@@ -287,6 +298,7 @@ class CalculatedDossier(BaseModel):
     reliability_score_pct: int
     reliability_note: str
     reliability_factors: list[ReliabilityFactor] = Field(default_factory=list)
+    materiality: MaterialityCheck = Field(default_factory=MaterialityCheck)
     recommended_regime_key: str
     recommended_regime_label: str
     kpis: list[KpiMetric]

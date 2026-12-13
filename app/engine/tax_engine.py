@@ -24,6 +24,7 @@ from app.models.dossie_state import (
     EditorialBlocksToggle,
     EditorialConfig,
     KpiMetric,
+    MaterialityCheck,
     OfxGroupRow,
     OfxSummary,
     RegimeRow,
@@ -293,7 +294,9 @@ def calculate_dossier(inputs: DossieInputs) -> CalculatedDossier:
         eff = round((amount / revenue) * 100.0, 2) if revenue > 0 else 0.0
         return RegimeYearValue(amount=round(amount, 2), effective_pct=eff, sublabel=sublabel)
 
-    # Decide layout e recomendação determinística
+    materiality = MaterialityCheck()
+
+    # Decide layout e recomendação determinística (com Regra de Materialidade / Zona de Indiferença)
     if simples_eligible and inputs.current_regime == "simples_padrao":
         layout_variant = "simples_b2b"
         sp_2027 = round(das_annual)
@@ -308,15 +311,41 @@ def calculate_dossier(inputs: DossieInputs) -> CalculatedDossier:
             "lucro_presumido": ("Lucro Presumido (Regime Regular)", lp_2027),
             "lucro_real": ("Lucro Real (Regime Regular)", lr_2027),
         }
-        rec_key = min(candidates.keys(), key=lambda k: candidates[k][1])
-        rec_label = candidates[rec_key][0]
+        cheapest_key = min(candidates.keys(), key=lambda k: candidates[k][1])
+        rec_key = cheapest_key
+        if cheapest_key != "simples_padrao":
+            switch_savings = float(sp_2027 - candidates[cheapest_key][1])
+            switch_pct = (switch_savings / revenue) * 100.0 if revenue > 0 else 0.0
+            min_brl = 18_000.0 if cheapest_key == "simples_hibrido_ofx" else 36_000.0
+            if not (switch_savings >= revenue * 0.01 and switch_savings >= min_brl):
+                rec_key = "simples_padrao"
+                alt_short = {
+                    "simples_hibrido_ofx": "Simples Híbrido",
+                    "lucro_presumido": "Lucro Presumido",
+                    "lucro_real": "Lucro Real",
+                }.get(cheapest_key, candidates[cheapest_key][0])
+                materiality = MaterialityCheck(
+                    in_indifference_zone=True,
+                    alternative_regime_key=cheapest_key,
+                    alternative_regime_label=alt_short,
+                    marginal_savings_2027=round(switch_savings, 2),
+                    marginal_savings_pct=round(switch_pct, 2),
+                    min_pct_required=1.0,
+                    min_brl_required=min_brl,
+                )
+        rec_label = (
+            "Simples Padrão (Custo-Benefício)"
+            if materiality.in_indifference_zone
+            else candidates[rec_key][0]
+        )
 
+        mat_note = "Economia abaixo do piso de materialidade"
         rows = [
             RegimeRow(
                 regime_key="simples_padrao",
                 label="Simples Padrão (\"por dentro\")",
                 is_recommended=(rec_key == "simples_padrao"),
-                recommended_pill="Ideal 2027",
+                recommended_pill="RECOMENDADO (Custo-Benefício)" if materiality.in_indifference_zone else "Ideal 2027",
                 year_2026=_mk_year_val(das_annual),
                 year_2027=_mk_year_val(das_annual),
                 year_2029=_mk_year_val(das_annual),
@@ -341,6 +370,7 @@ def calculate_dossier(inputs: DossieInputs) -> CalculatedDossier:
                 label="Simples Híbrido — Formalizado (c/ OFX)",
                 is_recommended=(rec_key == "simples_hibrido_ofx"),
                 recommended_pill="Ideal 2027",
+                materiality_note=mat_note if materiality.alternative_regime_key == "simples_hibrido_ofx" else None,
                 year_2026=_mk_year_val(None),
                 year_2027=_mk_year_val(sh_ofx_2027),
                 year_2029=_mk_year_val(_simples_hibrido_total(2029, base_credits_with_ofx)),
@@ -353,6 +383,7 @@ def calculate_dossier(inputs: DossieInputs) -> CalculatedDossier:
                 regime_key="lucro_presumido",
                 label="Lucro Presumido (Regime Regular)",
                 is_recommended=(rec_key == "lucro_presumido"),
+                materiality_note=mat_note if materiality.alternative_regime_key == "lucro_presumido" else None,
                 year_2026=_mk_year_val(_regular_regime_total(is_real=False, year=2026, credit_base_regular=base_credits_with_ofx)),
                 year_2027=_mk_year_val(lp_2027),
                 year_2029=_mk_year_val(_regular_regime_total(is_real=False, year=2029, credit_base_regular=base_credits_with_ofx)),
@@ -365,6 +396,7 @@ def calculate_dossier(inputs: DossieInputs) -> CalculatedDossier:
                 regime_key="lucro_real",
                 label="Lucro Real (Regime Regular)",
                 is_recommended=(rec_key == "lucro_real"),
+                materiality_note=mat_note if materiality.alternative_regime_key == "lucro_real" else None,
                 year_2026=_mk_year_val(_regular_regime_total(is_real=True, year=2026, credit_base_regular=base_credits_with_ofx)),
                 year_2027=_mk_year_val(lr_2027),
                 year_2029=_mk_year_val(_regular_regime_total(is_real=True, year=2029, credit_base_regular=base_credits_with_ofx)),
@@ -378,13 +410,22 @@ def calculate_dossier(inputs: DossieInputs) -> CalculatedDossier:
         diff_sh_ofx = sh_ofx_2027 - sp_2027
         diff_sh_hoje = sh_hoje_2027 - sp_2027
         if rec_key == "simples_padrao":
-            kpis = [
-                KpiMetric(
+            if materiality.in_indifference_zone:
+                kpi0_sim = KpiMetric(
+                    label=f"Diferença marginal vs. {materiality.alternative_regime_label} (2027)",
+                    value_formatted=f"{fmt_brl(materiality.marginal_savings_2027)}/ano",
+                    subtext=f"{materiality.marginal_savings_pct:.2f}% do faturamento — abaixo do piso de migração".replace(".", ","),
+                    tone="alert",
+                )
+            else:
+                kpi0_sim = KpiMetric(
                     label="Economia evitando migração precipitada (2027)",
                     value_formatted=f"{fmt_brl(diff_sh_ofx)} a {fmt_brl(diff_sh_hoje)}",
                     subtext="por ano em comparação ao Simples Híbrido",
                     tone="highlight",
-                ),
+                )
+            kpis = [
+                kpi0_sim,
                 KpiMetric(
                     label="Crédito Invisível achado no extrato (OFX)",
                     value_formatted=f"{fmt_brl(ofx_summary.credit_2027_annual)}/ano (2027)",
@@ -449,10 +490,57 @@ def calculate_dossier(inputs: DossieInputs) -> CalculatedDossier:
         lr_ofx_2029 = _regular_regime_total(is_real=True, year=2029, credit_base_regular=base_credits_with_ofx)
         lr_ofx_2033 = _regular_regime_total(is_real=True, year=2033, credit_base_regular=base_credits_with_ofx)
 
-        choose_real = lr_ofx_2027 <= lp_ofx_2027
+        current_is_real = inputs.current_regime == "lucro_real"
+        if not current_is_real:
+            # Regime atual = Lucro Presumido (ou Simples acima do teto): migrar p/ Real exige >= 1,0% E >= R$ 36.000/ano
+            if lr_ofx_2027 < lp_ofx_2027:
+                switch_savings = float(lp_ofx_2027 - lr_ofx_2027)
+                switch_pct = (switch_savings / revenue) * 100.0 if revenue > 0 else 0.0
+                if switch_savings >= revenue * 0.01 and switch_savings >= 36_000.0:
+                    choose_real = True
+                else:
+                    choose_real = False
+                    materiality = MaterialityCheck(
+                        in_indifference_zone=True,
+                        alternative_regime_key="lucro_real_ofx",
+                        alternative_regime_label="Lucro Real",
+                        marginal_savings_2027=round(switch_savings, 2),
+                        marginal_savings_pct=round(switch_pct, 2),
+                        min_pct_required=1.0,
+                        min_brl_required=36_000.0,
+                    )
+            else:
+                choose_real = False
+        else:
+            # Regime atual = Lucro Real: migrar p/ Presumido exige >= 1,0% E >= R$ 36.000/ano
+            if lp_ofx_2027 < lr_ofx_2027:
+                switch_savings = float(lr_ofx_2027 - lp_ofx_2027)
+                switch_pct = (switch_savings / revenue) * 100.0 if revenue > 0 else 0.0
+                if switch_savings >= revenue * 0.01 and switch_savings >= 36_000.0:
+                    choose_real = False
+                else:
+                    choose_real = True
+                    materiality = MaterialityCheck(
+                        in_indifference_zone=True,
+                        alternative_regime_key="lucro_presumido_ofx",
+                        alternative_regime_label="Lucro Presumido",
+                        marginal_savings_2027=round(switch_savings, 2),
+                        marginal_savings_pct=round(switch_pct, 2),
+                        min_pct_required=1.0,
+                        min_brl_required=36_000.0,
+                    )
+            else:
+                choose_real = True
+
         has_material_ofx = ofx_summary.credit_2027_annual >= 1_000.0
         rec_key = "lucro_real_ofx" if choose_real else "lucro_presumido_ofx"
-        if choose_real:
+        if materiality.in_indifference_zone:
+            rec_label = (
+                "Lucro Real (Custo-Benefício)"
+                if choose_real
+                else "Lucro Presumido (Custo-Benefício)"
+            )
+        elif choose_real:
             rec_label = (
                 "Lucro Real — Formalizado com OFX"
                 if has_material_ofx
@@ -465,7 +553,7 @@ def calculate_dossier(inputs: DossieInputs) -> CalculatedDossier:
                 else "Lucro Presumido (manutenção)"
             )
 
-        best_2027 = min(lr_ofx_2027, lp_ofx_2027)
+        best_2027 = lr_ofx_2027 if choose_real else lp_ofx_2027
         best_2033 = lr_ofx_2033 if choose_real else lp_ofx_2033
         sav_2027 = lp_hoje_2027 - best_2027
         sav_2033 = lp_hoje_2033 - best_2033
@@ -478,6 +566,8 @@ def calculate_dossier(inputs: DossieInputs) -> CalculatedDossier:
             diff_str = f"{diff_k:.1f}".replace(".", ",")
             return f"{pct_str} (-R$ {diff_str}k vs atual)"
 
+        mat_note = "Economia abaixo do piso de materialidade"
+        rec_pill_label = "RECOMENDADO (Custo-Benefício)" if materiality.in_indifference_zone else "Recomendado"
         rows = [
             RegimeRow(
                 regime_key="lucro_presumido_hoje",
@@ -495,6 +585,8 @@ def calculate_dossier(inputs: DossieInputs) -> CalculatedDossier:
                     else "Lucro Presumido — XMLs + Extrato"
                 ),
                 is_recommended=(rec_key == "lucro_presumido_ofx"),
+                recommended_pill=rec_pill_label,
+                materiality_note=mat_note if materiality.alternative_regime_key == "lucro_presumido_ofx" else None,
                 year_2026=_mk_year_val(None),
                 year_2027=_mk_year_val(lp_ofx_2027, f"{(lp_ofx_2027 / revenue) * 100:.2f}% do faturamento".replace(".", ",")),
                 year_2029=_mk_year_val(lp_ofx_2029, f"{(lp_ofx_2029 / revenue) * 100:.2f}% do faturamento".replace(".", ",")),
@@ -516,6 +608,8 @@ def calculate_dossier(inputs: DossieInputs) -> CalculatedDossier:
                     else "Lucro Real — XMLs + Extrato"
                 ),
                 is_recommended=(rec_key == "lucro_real_ofx"),
+                recommended_pill=rec_pill_label,
+                materiality_note=mat_note if materiality.alternative_regime_key == "lucro_real_ofx" else None,
                 year_2026=_mk_year_val(None),
                 year_2027=_mk_year_val(
                     lr_ofx_2027,
@@ -734,6 +828,7 @@ def calculate_dossier(inputs: DossieInputs) -> CalculatedDossier:
         reliability_score_pct=reliability,
         reliability_note=rel_note,
         reliability_factors=reliability_factors,
+        materiality=materiality,
         recommended_regime_key=rec_key,
         recommended_regime_label=rec_label,
         kpis=kpis,
@@ -752,6 +847,7 @@ def generate_default_editorial(inputs: DossieInputs, calc: CalculatedDossier) ->
     ofx_tot = fmt_brl(calc.ofx_summary.eligible_total_annual)
     c27 = fmt_brl(calc.ofx_summary.credit_2027_annual)
     c33 = fmt_brl(calc.ofx_summary.credit_2033_annual)
+    mat = calc.materiality
 
     if calc.layout_variant == "simples_b2b":
         sp_27 = calc.regime_rows[0].year_2027.amount or 0.0
@@ -760,7 +856,26 @@ def generate_default_editorial(inputs: DossieInputs, calc: CalculatedDossier) ->
         diff_hoje = fmt_brl(max(0.0, sh_hoje_27 - sp_27))
         diff_ofx = fmt_brl(max(0.0, sh_ofx_27 - sp_27))
 
-        if calc.recommended_regime_key == "simples_padrao":
+        verdict_eyebrow = "Veredito Executivo para 2027"
+        if calc.recommended_regime_key == "simples_padrao" and mat.in_indifference_zone:
+            alt_name = mat.alternative_regime_label or "regime alternativo"
+            sav_fmt = fmt_brl(mat.marginal_savings_2027)
+            pct_str = f"{mat.marginal_savings_pct:.2f}".replace(".", ",")
+            verdict_eyebrow = "Zona de Indiferença · Custo-Benefício (2027)"
+            verdict_title = "Manter Simples Nacional Padrão — economia marginal não compensa o custo de migração"
+            verdict_desc = (
+                f"Embora {alt_name} reduza a conta tributária em {sav_fmt}/ano ({pct_str}% do faturamento), "
+                f"a diferença tende a ser absorvida pelo custo extra de escrituração, compliance mensal e risco operacional "
+                f"da troca — salvo exigência comercial de clientes B2B por crédito integral."
+            )
+            step1 = ActionStep(
+                title="Manter o Simples Padrão na janela de 01 a 31/03/2027:",
+                body=(
+                    "Não migrar por uma diferença marginal abaixo do piso de materialidade. Reavaliar antes da janela de "
+                    "setembro caso clientes estratégicos B2B exijam crédito integral ou as compras tributadas cresçam."
+                ),
+            )
+        elif calc.recommended_regime_key == "simples_padrao":
             verdict_title = "Recomendação: Permanecer no Simples Nacional Padrão + Estratégia de Preço Líquido B2B"
             verdict_desc = (
                 f"Migrar no susto para o Simples Híbrido (pagar CBS/IBS por fora) elevaria sua conta tributária em até "
@@ -792,7 +907,7 @@ def generate_default_editorial(inputs: DossieInputs, calc: CalculatedDossier) ->
 
         rev_m = f"R$ {inputs.annual_revenue / 1_000_000:.2f}M".replace(".", ",")
         return EditorialConfig(
-            verdict_eyebrow="Veredito Executivo para 2027",
+            verdict_eyebrow=verdict_eyebrow,
             verdict_title=verdict_title[:110],
             verdict_desc=verdict_desc[:420],
             table_note=(
@@ -962,9 +1077,35 @@ def generate_default_editorial(inputs: DossieInputs, calc: CalculatedDossier) ->
         )
         page2_badge = "Virada Jan/2027 · Otimização OFX" if has_material_ofx else "Virada Jan/2027 · Direcional"
 
+    v_eyebrow = "Oportunidade de Ganho de Margem"
+    if mat.in_indifference_zone:
+        curr_name = "Lucro Real" if choose_real else "Lucro Presumido"
+        alt_name = mat.alternative_regime_label or ("Lucro Presumido" if choose_real else "Lucro Real")
+        sav_fmt = fmt_brl(mat.marginal_savings_2027)
+        pct_str = f"{mat.marginal_savings_pct:.2f}".replace(".", ",")
+        v_eyebrow = "Zona de Indiferença · Custo-Benefício (2027)"
+        v_title = f"Manter {curr_name} — economia marginal não compensa o custo de migração"
+        v_desc = (
+            f"Embora {alt_name} reduza a conta tributária em {sav_fmt}/ano ({pct_str}% do faturamento), "
+            f"a diferença tende a ser absorvida pelo custo extra de escrituração, compliance mensal e risco operacional "
+            f"da troca (abaixo do piso de materialidade de 1,0% e R$ 36 mil/ano)."
+        )
+        t_note = (
+            f"{alt_name} teria economia marginal de {sav_fmt}/ano ({pct_str}% do faturamento), "
+            f"abaixo do piso de materialidade — recomenda-se manter {curr_name} pelo melhor custo-benefício."
+        )
+        s1 = ActionStep(
+            title=f"Manter {curr_name} na virada de janeiro/2027 (Custo-Benefício):",
+            body=(
+                f"Não migrar para {alt_name} por uma economia marginal de {sav_fmt}/ano ({pct_str}%). "
+                "Reavaliar trimestralmente se houver queda relevante de margem ou mudança na estrutura de custos."
+            ),
+        )
+        page2_badge = "Virada Jan/2027 · Custo-Benefício"
+
     sup_word = "fornecedor substituível" if inputs.simples_supplier_count == 1 else "fornecedores substituíveis"
     return EditorialConfig(
-        verdict_eyebrow="Oportunidade de Ganho de Margem",
+        verdict_eyebrow=v_eyebrow,
         verdict_title=v_title[:110],
         verdict_desc=v_desc[:420],
         table_note=t_note[:320],

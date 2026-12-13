@@ -91,14 +91,20 @@ def export_dossier_excel(state: DossieState) -> bytes:
         if row.is_ineligible:
             ws2.append([row.label, None, None, None, None, "Não", row.ineligible_reason])
             continue
+        rec_excel = (
+            "Sim (Custo-Benefício)"
+            if (row.is_recommended and calc.materiality.in_indifference_zone)
+            else ("Sim" if row.is_recommended else "Não")
+        )
+        obs_excel = row.materiality_note or row.credit_to_b2b_label or row.year_2027.sublabel or ""
         ws2.append([
             row.label,
             row.year_2026.amount,
             row.year_2027.amount,
             row.year_2029.amount,
             row.year_2033.amount,
-            "Sim" if row.is_recommended else "Não",
-            row.credit_to_b2b_label or row.year_2027.sublabel or "",
+            rec_excel,
+            obs_excel,
         ])
     _style_header(ws2, primary_hex)
     for r_idx in range(2, ws2.max_row + 1):

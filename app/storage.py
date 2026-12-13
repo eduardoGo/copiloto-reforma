@@ -111,6 +111,15 @@ class Storage:
                 )
                 """
             )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS cnpj_cache (
+                    cnpj TEXT PRIMARY KEY,
+                    profile_json TEXT NOT NULL,
+                    fetched_at REAL NOT NULL
+                )
+                """
+            )
 
     def save_dossier(self, state: DossieState, owner_id: str = "local") -> DossieState:
         payload = state.model_dump_json()
@@ -216,3 +225,41 @@ class Storage:
                 (code_hash, now, exp),
             )
         return float(exp)
+
+    def get_cached_cnpj(
+        self,
+        cnpj: str,
+        max_age_seconds: float = 30 * 24 * 3600.0,
+        now_ts: Optional[float] = None,
+    ) -> Optional[str]:
+        now = float(now_ts if now_ts is not None else time.time())
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT profile_json, fetched_at FROM cnpj_cache WHERE cnpj = ?",
+                (cnpj,),
+            ).fetchone()
+        if not row:
+            return None
+        if (now - float(row["fetched_at"])) > max_age_seconds:
+            return None
+        return str(row["profile_json"])
+
+    def save_cached_cnpj(
+        self,
+        cnpj: str,
+        profile_json: str,
+        now_ts: Optional[float] = None,
+    ) -> None:
+        now = float(now_ts if now_ts is not None else time.time())
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO cnpj_cache (cnpj, profile_json, fetched_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(cnpj) DO UPDATE SET
+                    profile_json = excluded.profile_json,
+                    fetched_at = excluded.fetched_at
+                """,
+                (cnpj, profile_json, now),
+            )
+

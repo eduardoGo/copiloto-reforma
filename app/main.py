@@ -40,6 +40,7 @@ from app.models.dossie_state import (
 )
 from app.parsers.ofx_parser import BankTransaction, parse_bank_csv, parse_ofx
 from app.parsers.xml_nfe import NonFiscalXmlError, ParsedNfeDoc, parse_nfe_xml, summarize_parsed_nfe_docs
+from app.services.cnpj_lookup import build_cached_cnpj_resolver
 from app.storage import Storage
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -203,7 +204,15 @@ def _process_uploaded_batch(
             else round(xml_summary["purchases_total"] * factor, 2)
         )
 
-    audit_items = reconcile_ofx_with_xmls(transactions, xml_docs, annualize_factor=factor)
+    storage = _get_storage()
+    cnpj_resolver = build_cached_cnpj_resolver(storage=storage, exclude_cnpj=meta.cnpj, max_lookups=15)
+    audit_items = reconcile_ofx_with_xmls(
+        transactions,
+        xml_docs,
+        annualize_factor=factor,
+        company_cnpj=meta.cnpj,
+        cnpj_resolver=cnpj_resolver,
+    )
 
     suppliers_models = [
         SimplesSupplierItem(

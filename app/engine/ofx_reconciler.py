@@ -100,6 +100,10 @@ ELIGIBLE_RULES: list[tuple[tuple[str, ...], str, str, str, str]] = [
 ]
 
 
+def _digits(value: str) -> str:
+    return "".join(ch for ch in (value or "") if ch.isdigit())
+
+
 def _parse_date_safe(date_str: str) -> datetime:
     try:
         return datetime.strptime(date_str[:10], "%Y-%m-%d")
@@ -111,10 +115,15 @@ def reconcile_ofx_with_xmls(
     transactions: Iterable[BankTransaction],
     xml_docs: Iterable[ParsedNfeDoc],
     annualize_factor: float = 1.0,
+    company_cnpj: str = "",
+    cnpj_resolver=None,
 ) -> list[OfxAuditItem]:
     """Cruza débitos do extrato com XMLs de entrada (evita dupla contagem) e classifica créditos."""
+    from app.services.cnpj_lookup import classify_cnpj_profile
+
     entrada_xmls = [doc for doc in xml_docs if doc.direction == "entrada"]
     used_xml_keys: set[str] = set()
+    client_cnpj_digits = _digits(company_cnpj)
     audit_items: list[OfxAuditItem] = []
 
     for idx, tx in enumerate(transactions, start=1):
@@ -125,20 +134,43 @@ def reconcile_ofx_with_xmls(
         abs_val = round(abs(tx.amount) * annualize_factor, 2)
         raw_abs = abs(tx.amount)
         tx_dt = _parse_date_safe(tx.date)
+        tx_doc = _digits(tx.counterparty_doc or "")
+        tx_doc_type = tx.counterparty_doc_type
 
-        # 1. Tenta casar com XML de entrada (tolerância +-R$ 1,50 e +-7 dias)
+        # 1A. Tenta casar prioritariamente por CNPJ exato do emitente + valor (+-R$ 1,50 e +-30 dias)
         matched_doc: ParsedNfeDoc | None = None
-        for doc in entrada_xmls:
-            if doc.xml_key in used_xml_keys:
-                continue
-            val_diff = abs(doc.total_value - raw_abs)
-            day_diff = abs((_parse_date_safe(doc.issue_date) - tx_dt).days)
-            if val_diff <= 1.50 and day_diff <= 7:
-                matched_doc = doc
-                used_xml_keys.add(doc.xml_key)
-                break
+        matched_by_cnpj = False
+        if tx_doc_type == "cnpj" and tx_doc:
+            for doc in entrada_xmls:
+                if doc.xml_key in used_xml_keys:
+                    continue
+                if _digits(doc.issuer_cnpj) != tx_doc:
+                    continue
+                val_diff = abs(doc.total_value - raw_abs)
+                day_diff = abs((_parse_date_safe(doc.issue_date) - tx_dt).days)
+                if val_diff <= 1.50 and day_diff <= 30:
+                    matched_doc = doc
+                    matched_by_cnpj = True
+                    used_xml_keys.add(doc.xml_key)
+                    break
+
+        # 1B. Fallback por valor e data (+-R$ 1,50 e +-7 dias), evitando falso match entre CNPJs diferentes
+        if matched_doc is None:
+            for doc in entrada_xmls:
+                if doc.xml_key in used_xml_keys:
+                    continue
+                doc_cnpj = _digits(doc.issuer_cnpj)
+                if tx_doc_type == "cnpj" and tx_doc and doc_cnpj and tx_doc != doc_cnpj:
+                    continue
+                val_diff = abs(doc.total_value - raw_abs)
+                day_diff = abs((_parse_date_safe(doc.issue_date) - tx_dt).days)
+                if val_diff <= 1.50 and day_diff <= 7:
+                    matched_doc = doc
+                    used_xml_keys.add(doc.xml_key)
+                    break
 
         if matched_doc is not None:
+            match_note = "por CNPJ + valor" if matched_by_cnpj else "por valor e data"
             audit_items.append(
                 OfxAuditItem(
                     id=f"ofx_{idx:03d}",
@@ -149,7 +181,9 @@ def reconcile_ofx_with_xmls(
                     group_label=f"Conciliado com NF ({matched_doc.issuer_name[:28]})",
                     annual_amount=abs_val,
                     status="conciliado_xml",
-                    legal_reason=f"Pagamento já conciliado à chave {matched_doc.xml_key[:18]}... — excluído do ganho extra OFX para evitar dupla contagem.",
+                    legal_reason=(
+                        f"Pagamento já conciliado ({match_note}) à chave {matched_doc.xml_key[:18]}... — excluído do ganho extra OFX para evitar dupla contagem."
+                    )[:220],
                     active=False,
                     matched_xml_key=matched_doc.xml_key,
                 )
@@ -183,6 +217,24 @@ def reconcile_ofx_with_xmls(
             )
             continue
 
+        # 2B. CPF identificado no extrato bancário -> pagamento para Pessoa Física (não gera crédito)
+        if tx_doc_type == "cpf" and tx_doc:
+            audit_items.append(
+                OfxAuditItem(
+                    id=f"ofx_{idx:03d}",
+                    date=tx.date,
+                    raw_description=tx.description,
+                    pattern_tag="PIX/TED PESSOA FISICA",
+                    category="pessoa_fisica",
+                    group_label="Pagamento para Pessoa Física (CPF)",
+                    annual_amount=abs_val,
+                    status="descartado",
+                    legal_reason="CPF identificado no extrato bancário — pagamentos a Pessoa Física (ex.: aluguel ou serviço PF) não geram crédito de CBS/IBS.",
+                    active=False,
+                )
+            )
+            continue
+
         # 3. Verifica despesas operacionais elegíveis sem nota fiscal vinculada
         matched_elig = None
         for kws, tag, cat, grp, reason in ELIGIBLE_RULES:
@@ -208,7 +260,28 @@ def reconcile_ofx_with_xmls(
             )
             continue
 
-        # 4. Qualquer débito restante sem padrão claro vai para revisão manual do contador
+        # 4. Enriquecimento público de CNPJ (BrasilAPI/cache) quando não houve XML nem palavra-chave clara
+        if cnpj_resolver is not None and tx_doc_type == "cnpj" and tx_doc and tx_doc != client_cnpj_digits:
+            profile = cnpj_resolver(tx_doc)
+            if profile is not None:
+                st, tag, cat, grp, reason, active = classify_cnpj_profile(profile)
+                audit_items.append(
+                    OfxAuditItem(
+                        id=f"ofx_{idx:03d}",
+                        date=tx.date,
+                        raw_description=tx.description,
+                        pattern_tag=tag,
+                        category=cat,
+                        group_label=grp,
+                        annual_amount=abs_val,
+                        status=st,  # type: ignore[arg-type]
+                        legal_reason=reason,
+                        active=active,
+                    )
+                )
+                continue
+
+        # 5. Qualquer débito restante sem padrão claro vai para revisão manual do contador
         audit_items.append(
             OfxAuditItem(
                 id=f"ofx_{idx:03d}",

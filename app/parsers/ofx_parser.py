@@ -176,38 +176,190 @@ def parse_ofx(raw_bytes: bytes, filename: str = "extrato.ofx") -> list[BankTrans
     return txs_sgml
 
 
-def parse_bank_csv(raw_bytes: bytes) -> list[BankTransaction]:
-    """Suporte a CSV simples com colunas (data, descricao, valor)."""
-    text = raw_bytes.decode("utf-8", errors="ignore")
-    dialect = ";" if text.count(";") > text.count(",") else ","
-    reader = csv.DictReader(io.StringIO(text), delimiter=dialect)
-    txs: list[BankTransaction] = []
-    for idx, row in enumerate(reader):
-        norm = {k.strip().lower(): (v or "").strip() for k, v in row.items() if k}
-        dt = norm.get("data") or norm.get("date") or "2026-06-15"
-        if "/" in dt:
-            parts = dt.split("/")
-            if len(parts) == 3:
-                dt = f"{parts[2]}-{parts[1].zfill(2)}-{parts[0].zfill(2)}"
-        desc = norm.get("descricao") or norm.get("descrição") or norm.get("historico") or norm.get("description") or "Movimento CSV"
-        val_raw = norm.get("valor") or norm.get("amount") or "0"
-        val_clean = val_raw.replace("R$", "").replace(" ", "")
-        if "," in val_clean and "." in val_clean:
-            val_clean = val_clean.replace(".", "").replace(",", ".")
-        elif "," in val_clean:
-            val_clean = val_clean.replace(",", ".")
-        try:
-            amt = float(val_clean)
-        except ValueError:
+def _parse_amount(raw: str) -> Optional[float]:
+    """Converte valores monetários BR ('-6.643,00', 'R$ 1.200,50', '(500,00)') ou US ('-3554.76')."""
+    txt = (raw or "").strip()
+    if not txt or txt == "-":
+        return None
+    negative = False
+    if txt.startswith("(") and txt.endswith(")"):
+        negative = True
+        txt = txt[1:-1].strip()
+    txt = txt.replace("R$", "").replace(" ", "").replace("\u00a0", "")
+    if txt.startswith("-"):
+        negative = True
+        txt = txt[1:]
+    elif txt.startswith("+"):
+        txt = txt[1:]
+    if txt.endswith("-"):
+        negative = True
+        txt = txt[:-1]
+    if not txt:
+        return None
+
+    if "," in txt and "." in txt:
+        # Decide pelo último separador: '1.234,56' (BR) vs '1,234.56' (US)
+        if txt.rfind(",") > txt.rfind("."):
+            txt = txt.replace(".", "").replace(",", ".")
+        else:
+            txt = txt.replace(",", "")
+    elif "," in txt:
+        txt = txt.replace(",", ".")
+
+    try:
+        val = float(txt)
+    except ValueError:
+        return None
+    return -abs(val) if negative else val
+
+
+def _norm_header(name: str) -> str:
+    import unicodedata
+
+    norm = unicodedata.normalize("NFKD", (name or "")).encode("ascii", "ignore").decode("ascii")
+    norm = re.sub(r"\s+", " ", norm.strip().lower())
+    return norm
+
+
+def _parse_csv_date(raw: str) -> Optional[str]:
+    txt = (raw or "").strip().split(" ")[0]
+    m_br = re.fullmatch(r"(\d{2})[/\-](\d{2})[/\-](\d{4})", txt)
+    if m_br:
+        return f"{m_br.group(3)}-{m_br.group(2)}-{m_br.group(1)}"
+    m_iso = re.fullmatch(r"(\d{4})[/\-](\d{2})[/\-](\d{2})", txt)
+    if m_iso:
+        return f"{m_iso.group(1)}-{m_iso.group(2)}-{m_iso.group(3)}"
+    return None
+
+
+def _decode_csv_bytes(raw_bytes: bytes) -> str:
+    try:
+        return raw_bytes.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return raw_bytes.decode("cp1252", errors="replace")
+
+
+def _detect_csv_header(lines: list[str]) -> tuple[int, str]:
+    """Localiza a linha real de cabeçalho pulando preâmbulos de bancos (Inter, C6, Bradesco, Itaú)."""
+    date_tokens = ("data", "date", "dt")
+    other_tokens = (
+        "valor",
+        "amount",
+        "descricao",
+        "historico",
+        "lancamento",
+        "transacao",
+        "titulo",
+        "credito",
+        "debito",
+        "entrada",
+        "saida",
+    )
+    for idx, line in enumerate(lines[:30]):
+        stripped = line.strip()
+        if not stripped:
             continue
-        doc_source = f"{desc} {norm.get('cnpj', '')} {norm.get('cpf', '')} {norm.get('documento', '')}"
+        for delim in (";", ",", "\t"):
+            if delim not in stripped:
+                continue
+            cols = [_norm_header(c) for c in next(csv.reader([stripped], delimiter=delim))]
+            if len(cols) < 2:
+                continue
+            has_date = any(any(tok in c for tok in date_tokens) for c in cols)
+            has_other = any(any(tok in c for tok in other_tokens) for c in cols)
+            if has_date and has_other:
+                return idx, delim
+    # Fallback: primeira linha não-vazia
+    first_non_empty = next((i for i, ln in enumerate(lines) if ln.strip()), 0)
+    sample = lines[first_non_empty] if lines else ""
+    delim = ";" if sample.count(";") >= sample.count(",") else ","
+    return first_non_empty, delim
+
+
+def _pick_col(
+    norm_row: dict[str, str],
+    candidates: tuple[str, ...],
+    exclude_prefixes: tuple[str, ...] = (),
+) -> str:
+    for cand in candidates:
+        if cand in norm_row and norm_row[cand]:
+            return norm_row[cand]
+    for key, val in norm_row.items():
+        if not val:
+            continue
+        if exclude_prefixes and any(key.startswith(pref) for pref in exclude_prefixes):
+            continue
+        if any(cand in key for cand in candidates):
+            return val
+    return ""
+
+
+def parse_bank_csv(raw_bytes: bytes) -> list[BankTransaction]:
+    """Parser blindado para CSVs de bancos brasileiros (Inter, Nubank PJ, Cora, Bradesco, C6, Mercado Pago, Itaú, BB)."""
+    text = _decode_csv_bytes(raw_bytes)
+    lines = text.splitlines()
+    if not lines:
+        return []
+
+    header_idx, delim = _detect_csv_header(lines)
+    body = "\n".join(lines[header_idx:])
+    reader = csv.DictReader(io.StringIO(body), delimiter=delim)
+
+    txs: list[BankTransaction] = []
+    for idx, row in enumerate(reader, start=1):
+        norm = {_norm_header(k): (v or "").strip() for k, v in row.items() if k is not None}
+        if not any(norm.values()):
+            continue
+
+        dt_raw = _pick_col(norm, ("data lancamento", "data contabil", "data", "date", "dt"))
+        dt = _parse_csv_date(dt_raw)
+        if dt is None:
+            # Ignora rodapés/totais/linhas de saldo sem data válida
+            continue
+
+        # Valor único (Inter, Nubank, Cora, Mercado Pago) ou Crédito/Débito separados (C6, Bradesco, BB)
+        val_raw = _pick_col(norm, ("valor", "amount"), exclude_prefixes=("saldo",))
+        amt: Optional[float] = _parse_amount(val_raw) if val_raw else None
+        if amt is None:
+            credit_raw = _pick_col(norm, ("entrada", "credito"), exclude_prefixes=("saldo",))
+            debit_raw = _pick_col(norm, ("saida", "debito"), exclude_prefixes=("saldo",))
+            c_val = _parse_amount(credit_raw) if credit_raw else None
+            d_val = _parse_amount(debit_raw) if debit_raw else None
+            if c_val is None and d_val is None:
+                continue
+            c_num = abs(c_val) if c_val is not None else 0.0
+            d_num = abs(d_val) if d_val is not None else 0.0
+            if c_num == 0.0 and d_num == 0.0:
+                continue
+            amt = round(c_num - d_num, 2)
+
+        # Monta descrição rica combinando colunas distintas (ex.: Histórico + Descrição no Inter; Título + Descrição no C6; Transação + Identificação na Cora)
+        desc_parts: list[str] = []
+        for col_cand in ("tipo transacao", "transacao", "historico", "titulo", "lancamento", "descricao", "identificacao"):
+            val = _pick_col(norm, (col_cand,), exclude_prefixes=("data", "saldo"))
+            if val and not any(val.lower() in existing.lower() or existing.lower() in val.lower() for existing in desc_parts):
+                desc_parts.append(val)
+        desc = " - ".join(desc_parts) if desc_parts else "Movimento CSV"
+
+        fitid = _pick_col(norm, ("identificador", "fitid", "dcto", "id")) or f"CSV-{idx}"
+        doc_source = " ".join(
+            part
+            for part in (
+                desc,
+                _pick_col(norm, ("cnpj",)),
+                _pick_col(norm, ("cpf",)),
+                _pick_col(norm, ("documento",)),
+                _pick_col(norm, ("identificacao",)),
+            )
+            if part
+        )
         doc, doc_type = extract_document_from_text(doc_source)
         txs.append(
             BankTransaction(
                 date=dt,
                 amount=amt,
                 description=desc,
-                fitid=f"CSV-{idx+1}",
+                fitid=fitid,
                 trntype="DEBIT" if amt < 0 else "CREDIT",
                 counterparty_doc=doc,
                 counterparty_doc_type=doc_type,

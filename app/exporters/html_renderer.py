@@ -20,6 +20,14 @@ def _fmt_k(val: float) -> str:
     return f"{int(round(k))}k"
 
 
+def _fmt_rate_pct(rate: float) -> str:
+    pct = round(rate * 100.0, 2)
+    if abs(pct - round(pct)) < 1e-6:
+        return f"{int(round(pct))}%"
+    txt = f"{pct:.2f}".rstrip("0").rstrip(".")
+    return txt.replace(".", ",") + "%"
+
+
 def _fmt_year_cell(yv: RegimeYearValue, is_rec: bool, revenue: float) -> str:
     if yv.amount is None:
         return '<td class="num">—</td>'
@@ -84,15 +92,16 @@ def _render_chart_simples(state: DossieState) -> str:
             f'<text x="{cx}" y="156" text-anchor="middle" font-size="8.5" fill="{sub_fill}">{sub}</text>'
         )
 
-    cbs_pct = f"{state.inputs.cbs_rate_2027 * 100:.1f}".replace(".", ",")
-    iva_pct = f"{state.inputs.iva_rate_2033 * 100:.0f}"
+    output_factor = 1.0 - (state.inputs.sector_reduction_pct / 100.0)
+    cbs_pct = _fmt_rate_pct(state.inputs.cbs_rate_2027 * output_factor)
+    iva_pct = _fmt_rate_pct(state.inputs.iva_rate_2033 * output_factor)
     return f"""
         <div class="chart-box">
           <div class="chart-header">
             <div class="chart-title">Carga Tributária Anual Estimada: 2027 vs. 2033 (em R$ mil/ano)</div>
             <div class="chart-legend">
-              <span><i class="legend-dot" style="background: {accent};"></i>2027 (CBS {cbs_pct}%)</span>
-              <span><i class="legend-dot" style="background: {primary};"></i>2033 (IVA Pleno {iva_pct}%)</span>
+              <span><i class="legend-dot" style="background: {accent};"></i>2027 (CBS {cbs_pct})</span>
+              <span><i class="legend-dot" style="background: {primary};"></i>2033 (IVA Pleno {iva_pct})</span>
             </div>
           </div>
           <svg viewBox="0 0 680 162" width="100%" height="150" role="img" aria-label="Gráfico comparativo dos regimes">
@@ -144,6 +153,10 @@ def _render_chart_presumido(state: DossieState) -> str:
     sav27_k = f"{dec.total_savings_2027 / 1000:.1f}".replace(".", ",")
     sav33_k = f"{dec.total_savings_2033 / 1000:.1f}".replace(".", ",")
     has_material_ofx = dec.ofx_savings_2027 >= 1_000.0
+    no_ofx = state.inputs.is_quick_simulation or (
+        state.calculated.ofx_summary.eligible_total_annual <= 0
+        and state.calculated.ofx_summary.pending_item_count == 0
+    )
     ir_k = f"{dec.irpj_csll_savings_annual / 1000:.1f}".replace(".", ",")
     o27_k = f"{dec.ofx_savings_2027 / 1000:.1f}".replace(".", ",")
     o33_k = f"{dec.ofx_savings_2033 / 1000:.1f}".replace(".", ",")
@@ -162,14 +175,22 @@ def _render_chart_presumido(state: DossieState) -> str:
             f'<text x="{x + 26}" y="{y - 5:.1f}" text-anchor="middle" font-size="9" font-weight="700" fill="{text_color}">{_fmt_k(val)}</text>'
         )
 
-    cbs_pct = f"{state.inputs.cbs_rate_2027 * 100:.1f}".replace(".", ",")
-    iva_pct = f"{state.inputs.iva_rate_2033 * 100:.0f}"
+    output_factor = 1.0 - (state.inputs.sector_reduction_pct / 100.0)
+    cbs_pct = _fmt_rate_pct(state.inputs.cbs_rate_2027 * output_factor)
+    iva_pct = _fmt_rate_pct(state.inputs.iva_rate_2033 * output_factor)
     chart_title = (
         "Economia: Presumido vs. Real + OFX (R$ mil/ano)"
         if has_material_ofx
         else "Economia: Presumido vs. Lucro Real (R$ mil/ano)"
     )
-    rec_legend = "Real + OFX (Recomendado)" if has_material_ofx else "Real + Extrato (Recomendado)"
+    if has_material_ofx:
+        rec_legend = "Real + OFX (Recomendado)" if rec_is_real else "Presumido + OFX (Recomendado)"
+    elif no_ofx:
+        rec_legend = "Lucro Real (Recomendado)" if rec_is_real else "Presumido (Recomendado)"
+    else:
+        rec_legend = "Real + Extrato (Recomendado)" if rec_is_real else "Presumido + Extrato (Recomendado)"
+    sub_27 = f"IRPJ/CSLL ({ir_lbl}) · sem OFX" if no_ofx else f"IRPJ/CSLL ({ir_lbl}) + OFX ({o27_lbl})"
+    sub_33 = f"IRPJ/CSLL ({ir_lbl}) · sem OFX" if no_ofx else f"IRPJ/CSLL ({ir_lbl}) + OFX ({o33_lbl})"
 
     return f"""
         <div class="chart-box">
@@ -177,7 +198,7 @@ def _render_chart_presumido(state: DossieState) -> str:
             <div class="chart-title">{chart_title}</div>
             <div class="chart-legend">
               <span><i class="legend-dot" style="background: #64748B;"></i>Presumido Atual</span>
-              <span><i class="legend-dot" style="background: {accent};"></i>Real (só XMLs)</span>
+              <span><i class="legend-dot" style="background: {accent};"></i>Real (base atual)</span>
               <span><i class="legend-dot" style="background: {gain};"></i>{rec_legend}</span>
             </div>
           </div>
@@ -189,8 +210,8 @@ def _render_chart_presumido(state: DossieState) -> str:
             <rect x="266" y="42" width="84" height="36" rx="5" fill="#ECFDF5" stroke="{gain}" stroke-width="1" />
             <text x="308" y="56" text-anchor="middle" font-size="8.5" font-weight="700" fill="#047857">Economia 2027:</text>
             <text x="308" y="69" text-anchor="middle" font-size="9.5" font-weight="800" fill="#065F46">-R$ {sav27_k}k/ano</text>
-            <text x="171" y="146" text-anchor="middle" font-size="10" font-weight="700" fill="#1E293B">2027 (CBS {cbs_pct}%)</text>
-            <text x="171" y="156" text-anchor="middle" font-size="8.3" fill="#64748B">IRPJ/CSLL ({ir_lbl}) + OFX ({o27_lbl})</text>
+            <text x="171" y="146" text-anchor="middle" font-size="10" font-weight="700" fill="#1E293B">2027 (CBS {cbs_pct})</text>
+            <text x="171" y="156" text-anchor="middle" font-size="8.3" fill="#64748B">{sub_27}</text>
             <line x1="366" y1="20" x2="366" y2="148" stroke="#E2E8F0" stroke-width="1" />
             {_bar(386, vals_33[0], "#64748B", "#475569")}
             {_bar(446, vals_33[1], accent, accent)}
@@ -198,8 +219,8 @@ def _render_chart_presumido(state: DossieState) -> str:
             <rect x="567" y="48" width="90" height="36" rx="5" fill="#ECFDF5" stroke="{gain}" stroke-width="1" />
             <text x="612" y="62" text-anchor="middle" font-size="8.5" font-weight="700" fill="#047857">Economia 2033:</text>
             <text x="612" y="75" text-anchor="middle" font-size="9.5" font-weight="800" fill="#065F46">-R$ {sav33_k}k/ano</text>
-            <text x="472" y="146" text-anchor="middle" font-size="10" font-weight="700" fill="#1E293B">2033 (IVA Pleno {iva_pct}%)</text>
-            <text x="472" y="156" text-anchor="middle" font-size="8.3" fill="#64748B">IRPJ/CSLL ({ir_lbl}) + OFX ({o33_lbl})</text>
+            <text x="472" y="146" text-anchor="middle" font-size="10" font-weight="700" fill="#1E293B">2033 (IVA Pleno {iva_pct})</text>
+            <text x="472" y="156" text-anchor="middle" font-size="8.3" fill="#64748B">{sub_33}</text>
           </svg>
         </div>
     """
@@ -223,10 +244,13 @@ def render_dossier_html(state: DossieState) -> str:
         else _e(b.logo_initials.upper())
     )
 
-    rel_badge_class = "badge-green" if calc.reliability_score_pct >= 93 else "badge-amber-green"
-    rel_icon = "●" if calc.reliability_score_pct >= 93 else "⚠"
-    rel_extra = f" ({_e(calc.reliability_note)})" if calc.reliability_note else ""
-    rel_badge = f'<span class="badge {rel_badge_class}">{rel_icon} Cobertura Automática dos Arquivos: {calc.reliability_score_pct}%{rel_extra}</span>'
+    if inp.is_quick_simulation:
+        rel_badge = '<span class="badge badge-amber-green">Simulação direcional · Sem arquivos (0 XML / 0 OFX)</span>'
+    else:
+        rel_badge_class = "badge-green" if calc.reliability_score_pct >= 93 else "badge-amber-green"
+        rel_icon = "●" if calc.reliability_score_pct >= 93 else "⚠"
+        rel_extra = f" ({_e(calc.reliability_note)})" if calc.reliability_note else ""
+        rel_badge = f'<span class="badge {rel_badge_class}">{rel_icon} Cobertura Automática dos Arquivos: {calc.reliability_score_pct}%{rel_extra}</span>'
 
     lgpd_badge = (
         '<span class="badge badge-lgpd">🔒 Anonimização ativa (LGPD)</span>'
@@ -252,22 +276,24 @@ def render_dossier_html(state: DossieState) -> str:
         else f"{fmt_brl(inp.annual_revenue / 12)}/mês"
     )
     ofx_tot_str = fmt_brl(calc.ofx_summary.eligible_total_annual)
-    cbs_str = f"{inp.cbs_rate_2027 * 100:.1f}%".replace(".", ",")
-    iva_str = f"{inp.iva_rate_2033 * 100:.1f}%".replace(".", ",")
+    output_factor = 1.0 - (inp.sector_reduction_pct / 100.0)
+    cbs_str = _fmt_rate_pct(inp.cbs_rate_2027)
+    iva_str = _fmt_rate_pct(inp.iva_rate_2033)
+    eff_cbs_str = _fmt_rate_pct(inp.cbs_rate_2027 * output_factor)
+    eff_iva_str = _fmt_rate_pct(inp.iva_rate_2033 * output_factor)
     sector_label = {"servicos": "Serviços", "comercio": "Comércio", "industria": "Indústria"}.get(
         inp.sector, inp.sector.title()
     )
 
     reduction_html = ""
     if inp.sector_reduction_pct > 0:
-        eff_cbs = f"{inp.cbs_rate_2027 * (1.0 - inp.sector_reduction_pct / 100.0) * 100:.2f}%".replace(".", ",")
         red_label = (
             "Saúde, Educação, Agro — LC 214"
             if inp.sector_reduction_pct == 60
             else "Profissões Regulamentadas — LC 214"
         )
         reduction_html = (
-            f' <span class="sep">|</span> Redutor setorial: <strong>-{inp.sector_reduction_pct}% ({red_label} · CBS saída {eff_cbs})</strong>'
+            f' <span class="sep">|</span> Redutor setorial: <strong>-{inp.sector_reduction_pct}% ({red_label} · CBS saída {eff_cbs_str} / IVA {eff_iva_str})</strong>'
         )
 
     if is_simples:
@@ -334,9 +360,9 @@ def render_dossier_html(state: DossieState) -> str:
             <tr>
               <th style="width: 31%;">Regime Tributário</th>
               <th class="num" style="width: 13%;">2026 (Atual)</th>
-              <th class="num" style="width: 13%;">2027 (CBS {cbs_str})</th>
+              <th class="num" style="width: 13%;">2027 (CBS {eff_cbs_str})</th>
               <th class="num" style="width: 13%;">2029 (Início IBS)</th>
-              <th class="num" style="width: 13%;">2033 (IVA {iva_str.replace(',0', '')})</th>
+              <th class="num" style="width: 13%;">2033 (IVA {eff_iva_str})</th>
               <th style="width: 17%;">Crédito ao Cliente B2B</th>
             </tr>
         """
@@ -368,8 +394,8 @@ def render_dossier_html(state: DossieState) -> str:
             <tr>
               <th style="width: 43%;">Regime e Cenário Operacional</th>
               <th class="num" style="width: 19%;">2026 (Atual)</th>
-              <th class="num" style="width: 19%;">2027 (CBS {cbs_str})</th>
-              <th class="num" style="width: 19%;">2033 (IVA Pleno {iva_str.replace(',0', '')})</th>
+              <th class="num" style="width: 19%;">2027 (CBS {eff_cbs_str})</th>
+              <th class="num" style="width: 19%;">2033 (IVA Pleno {eff_iva_str})</th>
             </tr>
         """
         tbody_rows = []
@@ -503,6 +529,11 @@ def render_dossier_html(state: DossieState) -> str:
     if ed.blocks.show_b2b_pricing:
         bp = calc.b2b_pricing
         prop_fmt = fmt_brl(bp.proposal_base)
+        comp_cbs_label = (
+            f"+ CBS {eff_cbs_str} destacada por fora (c/ redutor -{inp.sector_reduction_pct}%)"
+            if inp.sector_reduction_pct > 0
+            else f"+ CBS {cbs_str} destacada por fora"
+        )
         page2_sections.append(
             f"""
             <div class="section-title">{sec_num}. Cola Comercial: "Preço Líquido B2B" (Proposta de {prop_fmt} em 2027)</div>
@@ -516,7 +547,7 @@ def render_dossier_html(state: DossieState) -> str:
                   <span class="compare-tag">Crédito Integral</span>
                 </div>
                 <div class="compare-line"><span>Preço base da proposta</span><strong>{fmt_brl(bp.proposal_base)}</strong></div>
-                <div class="compare-line"><span>+ CBS {cbs_str} destacada por fora</span><span>+ {fmt_brl(bp.competitor_cbs_value)}</span></div>
+                <div class="compare-line"><span>{comp_cbs_label}</span><span>+ {fmt_brl(bp.competitor_cbs_value)}</span></div>
                 <div class="compare-line"><span>Valor total da Nota Fiscal emitida</span><strong>{fmt_brl(bp.competitor_invoice_total)}</strong></div>
                 <div class="compare-line credit"><span>(-) Crédito que o cliente B2B recupera</span><span>- {fmt_brl(bp.competitor_client_credit)}</span></div>
                 <div class="compare-result">
@@ -558,10 +589,20 @@ def render_dossier_html(state: DossieState) -> str:
         sup_rate_27_str = f"{sup.credit_transfer_rate_2027:.1f}".replace(".", ",")
         sup_share_str = f"{sup.simples_share_pct:.0f}"
         sup_disc_str = f"{sup.discount_needed_pct:.0f}"
-        page2_sections.append(
-            f"""
-            <div class="section-title" style="margin-top: 8px;">{sec_num}. Raio-X de Compras (Fornecedores) e Alerta de Fluxo de Caixa</div>
-            <div class="dual-grid">
+        if inp.is_quick_simulation or (inp.cmv_total <= 0 and sup.simples_annual_purchases <= 0):
+            suppliers_card_html = """
+              <div class="info-card indigo">
+                <div class="info-card-title">Fornecedores no Simples Padrão (A auditar nos XMLs)</div>
+                <p>
+                  Nenhum XML de compras foi enviado nesta simulação direcional. Ao subir as notas de entrada na Etapa 1, o sistema identifica automaticamente compras de fornecedores no Simples Padrão que transferem crédito menor de CBS/IBS.
+                </p>
+                <div class="info-highlight">
+                  Próximo passo: suba os XMLs de compras para calcular o potencial real de renegociação ou substituição de fornecedores.
+                </div>
+              </div>
+            """
+        else:
+            suppliers_card_html = f"""
               <div class="info-card indigo">
                 <div class="info-card-title">Fornecedores no Simples Padrão ({sup_share_str}% = {sup_amt_k})</div>
                 <p>
@@ -571,6 +612,12 @@ def render_dossier_html(state: DossieState) -> str:
                   Potencial extra de economia: até <strong>{fmt_brl(sup.renegotiation_potential_2027)}/ano em 2027</strong> renegociando ~{sup_disc_str}% de desconto em itens substituíveis ou migrando parte para fornecedores no Regime Regular.
                 </div>
               </div>
+            """
+        page2_sections.append(
+            f"""
+            <div class="section-title" style="margin-top: 8px;">{sec_num}. Raio-X de Compras (Fornecedores) e Alerta de Fluxo de Caixa</div>
+            <div class="dual-grid">
+              {suppliers_card_html}
               <div class="info-card amber">
                 <div class="info-card-title">Alerta de Caixa: Split Payment (piloto 2027 / obrig. 2028)</div>
                 <p>
@@ -795,10 +842,10 @@ def render_dossier_html(state: DossieState) -> str:
     .compare-grid {{ display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 11px; }}
     .compare-card {{ border: 1px solid var(--border); border-radius: 7px; padding: 9px 11px; background: var(--bg-neutral); }}
     .compare-card.winner {{ background: var(--gain-bg); border: 1.5px solid var(--gain); }}
-    .compare-head {{ display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; padding-bottom: 5px; border-bottom: 1px solid var(--border); }}
+    .compare-head {{ display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; margin-bottom: 6px; padding-bottom: 5px; border-bottom: 1px solid var(--border); }}
     .compare-card.winner .compare-head {{ border-bottom-color: var(--accent-border); }}
-    .compare-title {{ font-size: 10.4px; font-weight: 800; color: var(--primary); }}
-    .compare-tag {{ font-size: 8.5px; font-weight: 700; padding: 1.5px 6px; border-radius: 999px; background: #E2E8F0; color: var(--text-muted); }}
+    .compare-title {{ font-size: 10.4px; font-weight: 800; color: var(--primary); min-width: 0; line-height: 1.25; }}
+    .compare-tag {{ font-size: 8.5px; font-weight: 700; padding: 1.5px 6px; border-radius: 999px; background: #E2E8F0; color: var(--text-muted); flex-shrink: 0; white-space: nowrap; }}
     .compare-card.winner .compare-tag {{ background: var(--gain); color: #FFFFFF; }}
     .compare-line {{ display: flex; justify-content: space-between; font-size: 9.7px; padding: 2px 0; color: var(--text); }}
     .compare-line.credit {{ color: var(--gain); font-weight: 700; }}
@@ -882,7 +929,7 @@ def render_dossier_html(state: DossieState) -> str:
 
       <footer class="footer">
         <span>{_e(b.footer_left)}</span>
-        <span>Página 1 de 2 · Simulação baseada na LC 214/2025 e CBS {cbs_str}</span>
+        <span>Página 1 de 2 · Simulação baseada na LC 214/2025{f" · CBS saída {eff_cbs_str} (redutor -{inp.sector_reduction_pct}%)" if inp.sector_reduction_pct > 0 else f" e CBS {cbs_str}"}</span>
       </footer>
     </section>
 

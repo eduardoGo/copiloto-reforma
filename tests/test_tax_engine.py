@@ -257,3 +257,126 @@ def test_casos_1_e_2_nao_entram_na_zona_amarela():
     assert c2.calculated.materiality.in_indifference_zone is False
     assert c2.calculated.recommended_regime_key == "lucro_real_ofx"
 
+
+def test_modo_rapido_clinica_simples_redutor_60():
+    from app.engine.tax_engine import generate_default_editorial
+    from app.exporters.html_renderer import render_dossier_html
+    from app.models.dossie_state import DossieInputs, DossieState, OfficeBranding
+
+    inputs = DossieInputs(
+        client_name="Clínica Exemplo Ltda. (Dados Fictícios)",
+        cnpj="11.222.333/0001-81",
+        sector="servicos",
+        uf="SP",
+        current_regime="simples_padrao",
+        annual_revenue=1_800_000.0,
+        annual_payroll=560_000.0,
+        lair_annual=540_000.0,
+        sector_reduction_pct=60,
+        is_quick_simulation=True,
+        data_base_label="Simulação direcional (sem arquivos)",
+    )
+    calc = calculate_dossier(inputs)
+    ed = generate_default_editorial(inputs, calc)
+
+    # P0.1: alíquota efetiva com redutor -60% (4,2% -> 10,8%)
+    sh_row = next(r for r in calc.regime_rows if r.regime_key == "simples_hibrido_hoje")
+    assert sh_row.credit_to_b2b_label == "Integral (4,2% → 10,8%)"
+
+    # P0.3: sem faixas repetidas e sem R$ 0/ano quando não há OFX
+    assert " a " not in calc.kpis[0].value_formatted
+    assert calc.kpis[1].value_formatted == "Extrato não enviado"
+    assert "Suba o OFX/CSV na Etapa 1" in calc.kpis[1].subtext
+    assert "mesmo formalizando as compras do extrato bancário" not in ed.verdict_desc
+    assert ed.action_steps[2].title == "Auditar XMLs de compras e extrato bancário (OFX):"
+    assert "R$ 0/ano" not in ed.action_steps[2].body
+
+    state = DossieState(
+        case_template="simples_b2b",
+        branding=OfficeBranding(),
+        inputs=inputs,
+        calculated=calc,
+        editorial=ed,
+    )
+    html = render_dossier_html(state)
+    # P0.1 & P0.2 no HTML
+    assert "Simulação direcional · Sem arquivos (0 XML / 0 OFX)" in html
+    assert "Cobertura Automática dos Arquivos: 96%" not in html
+    assert "+ CBS 4,2% destacada por fora (c/ redutor -60%)" in html
+    assert "+ CBS 10,5% destacada por fora" not in html
+    assert "2027 (CBS 4,2%)" in html
+    assert "2033 (IVA 10,8%)" in html
+
+
+def test_modo_rapido_clinica_presumido_redutor_60():
+    from app.engine.tax_engine import generate_default_editorial
+    from app.exporters.html_renderer import render_dossier_html
+    from app.models.dossie_state import DossieInputs, DossieState, OfficeBranding
+
+    inputs = DossieInputs(
+        client_name="Clínica Exemplo Presumido Ltda.",
+        cnpj="33.444.555/0001-99",
+        sector="servicos",
+        uf="SP",
+        current_regime="lucro_presumido",
+        annual_revenue=2_400_000.0,
+        annual_payroll=600_000.0,
+        lair_annual=600_000.0,
+        sector_reduction_pct=60,
+        is_quick_simulation=True,
+        data_base_label="Simulação direcional (sem arquivos)",
+    )
+    calc = calculate_dossier(inputs)
+    ed = generate_default_editorial(inputs, calc)
+
+    # P0.5: CBS efetiva 4,2% (2.4M * 0.042 = 100.800), presunção 32% para serviços, sem R$ 0/ano
+    lp_row = next(r for r in calc.regime_rows if r.regime_key == "lucro_presumido_hoje")
+    lr_row = next(r for r in calc.regime_rows if r.regime_key == "lucro_real_hoje")
+    assert lp_row.year_2027.amount is not None and lr_row.year_2027.amount is not None
+    # LAIR 600k < 32% de 2,4M (768k), então Lucro Real economiza em IRPJ/CSLL
+    assert lr_row.year_2027.amount < lp_row.year_2027.amount
+    assert "8%–12%" not in ed.verdict_desc
+    assert "32%" in ed.verdict_desc
+    assert "R$ 0" not in ed.action_steps[1].body
+    assert ed.action_steps[1].title == "Auditar XMLs de compras e extrato bancário (OFX):"
+
+    state = DossieState(
+        case_template="presumido_real",
+        branding=OfficeBranding(),
+        inputs=inputs,
+        calculated=calc,
+        editorial=ed,
+    )
+    html = render_dossier_html(state)
+    assert "Simulação direcional · Sem arquivos (0 XML / 0 OFX)" in html
+    assert "Cobertura Automática dos Arquivos: 96%" not in html
+    assert "2027 (CBS 4,2%)" in html
+    assert "2033 (IVA Pleno 10,8%)" in html
+    assert "2027 (CBS 10,5%)" not in html
+    assert "Fornecedores no Simples Padrão (A auditar nos XMLs)" in html
+
+
+def test_pluralizacao_fornecedor_singular():
+    from app.engine.tax_engine import generate_default_editorial
+    from app.models.dossie_state import DossieInputs
+
+    inputs = DossieInputs(
+        client_name="Comércio Singular Ltda.",
+        cnpj="44.555.666/0001-11",
+        sector="comercio",
+        uf="SP",
+        current_regime="lucro_presumido",
+        annual_revenue=6_000_000.0,
+        cmv_total=3_600_000.0,
+        cmv_simples_share=0.20,
+        simples_supplier_count=1,
+        icms_net_annual=300_000.0,
+        lair_annual=300_000.0,
+    )
+    calc = calculate_dossier(inputs)
+    ed = generate_default_editorial(inputs, calc)
+    step3 = ed.action_steps[2].body
+    assert "em 1 fornecedor substituível" in step3
+    assert "nos 1 fornecedor" not in step3
+
+

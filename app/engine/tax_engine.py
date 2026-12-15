@@ -339,6 +339,19 @@ def calculate_dossier(inputs: DossieInputs) -> CalculatedDossier:
             else candidates[rec_key][0]
         )
 
+        def _fmt_rate_pct(rate_decimal: float) -> str:
+            pct = rate_decimal * 100.0
+            if abs(pct - round(pct)) < 0.005:
+                return f"{int(round(pct))}%"
+            if abs(pct * 10 - round(pct * 10)) < 0.05:
+                return f"{pct:.1f}%".replace(".", ",")
+            return f"{pct:.2f}%".replace(".", ",")
+
+        eff_cbs_lbl = _fmt_rate_pct(inputs.cbs_rate_2027 * output_rate_factor)
+        eff_iva_lbl = _fmt_rate_pct(inputs.iva_rate_2033 * output_rate_factor)
+        integral_b2b_label = f"Integral ({eff_cbs_lbl} → {eff_iva_lbl})"
+        no_ofx_uploaded = inputs.is_quick_simulation or (len(inputs.ofx_items) == 0)
+
         mat_note = "Economia abaixo do piso de materialidade"
         rows = [
             RegimeRow(
@@ -361,7 +374,7 @@ def calculate_dossier(inputs: DossieInputs) -> CalculatedDossier:
                 year_2027=_mk_year_val(sh_hoje_2027),
                 year_2029=_mk_year_val(_simples_hibrido_total(2029, base_credits_xml)),
                 year_2033=_mk_year_val(_simples_hibrido_total(2033, base_credits_xml)),
-                credit_to_b2b_label="Integral (10,5% → 27%)",
+                credit_to_b2b_label=integral_b2b_label,
                 chart_label="Híbrido (Hoje)",
                 chart_sublabel="Sem formalizar OFX",
             ),
@@ -375,7 +388,7 @@ def calculate_dossier(inputs: DossieInputs) -> CalculatedDossier:
                 year_2027=_mk_year_val(sh_ofx_2027),
                 year_2029=_mk_year_val(_simples_hibrido_total(2029, base_credits_with_ofx)),
                 year_2033=_mk_year_val(_simples_hibrido_total(2033, base_credits_with_ofx)),
-                credit_to_b2b_label="Integral (10,5% → 27%)",
+                credit_to_b2b_label=integral_b2b_label,
                 chart_label="Híbrido (OFX)",
                 chart_sublabel="Com notas do extrato",
             ),
@@ -388,7 +401,7 @@ def calculate_dossier(inputs: DossieInputs) -> CalculatedDossier:
                 year_2027=_mk_year_val(lp_2027),
                 year_2029=_mk_year_val(_regular_regime_total(is_real=False, year=2029, credit_base_regular=base_credits_with_ofx)),
                 year_2033=_mk_year_val(_regular_regime_total(is_real=False, year=2033, credit_base_regular=base_credits_with_ofx)),
-                credit_to_b2b_label="Integral (10,5% → 27%)",
+                credit_to_b2b_label=integral_b2b_label,
                 chart_label="Lucro Presumido",
                 chart_sublabel="Regime Regular",
             ),
@@ -401,7 +414,7 @@ def calculate_dossier(inputs: DossieInputs) -> CalculatedDossier:
                 year_2027=_mk_year_val(lr_2027),
                 year_2029=_mk_year_val(_regular_regime_total(is_real=True, year=2029, credit_base_regular=base_credits_with_ofx)),
                 year_2033=_mk_year_val(_regular_regime_total(is_real=True, year=2033, credit_base_regular=base_credits_with_ofx)),
-                credit_to_b2b_label="Integral (10,5% → 27%)",
+                credit_to_b2b_label=integral_b2b_label,
                 chart_label="Lucro Real",
                 chart_sublabel="Regime Regular",
             ),
@@ -409,6 +422,22 @@ def calculate_dossier(inputs: DossieInputs) -> CalculatedDossier:
 
         diff_sh_ofx = sh_ofx_2027 - sp_2027
         diff_sh_hoje = sh_hoje_2027 - sp_2027
+        kpi_ofx_card = (
+            KpiMetric(
+                label="Crédito Invisível no Extrato (OFX)",
+                value_formatted="Extrato não enviado",
+                subtext="Suba o OFX/CSV na Etapa 1 para auditar créditos sem NF",
+                tone="neutral",
+            )
+            if no_ofx_uploaded
+            else KpiMetric(
+                label="Crédito Invisível achado no extrato (OFX)",
+                value_formatted=f"{fmt_brl(ofx_summary.credit_2027_annual)}/ano (2027)",
+                subtext=f"chega a {fmt_brl(ofx_summary.credit_2033_annual)}/ano no IVA pleno (2033)",
+                tone="neutral",
+            )
+        )
+
         if rec_key == "simples_padrao":
             if materiality.in_indifference_zone:
                 kpi0_sim = KpiMetric(
@@ -418,20 +447,20 @@ def calculate_dossier(inputs: DossieInputs) -> CalculatedDossier:
                     tone="alert",
                 )
             else:
+                eco_val_fmt = (
+                    f"{fmt_brl(diff_sh_hoje)}/ano"
+                    if round(diff_sh_ofx) == round(diff_sh_hoje)
+                    else f"{fmt_brl(diff_sh_ofx)} a {fmt_brl(diff_sh_hoje)}"
+                )
                 kpi0_sim = KpiMetric(
                     label="Economia evitando migração precipitada (2027)",
-                    value_formatted=f"{fmt_brl(diff_sh_ofx)} a {fmt_brl(diff_sh_hoje)}",
+                    value_formatted=eco_val_fmt,
                     subtext="por ano em comparação ao Simples Híbrido",
                     tone="highlight",
                 )
             kpis = [
                 kpi0_sim,
-                KpiMetric(
-                    label="Crédito Invisível achado no extrato (OFX)",
-                    value_formatted=f"{fmt_brl(ofx_summary.credit_2027_annual)}/ano (2027)",
-                    subtext=f"chega a {fmt_brl(ofx_summary.credit_2033_annual)}/ano no IVA pleno (2033)",
-                    tone="neutral",
-                ),
+                kpi_ofx_card,
                 KpiMetric(
                     label="Desvio de carga no cenário recomendado",
                     value_formatted="0% em 2027",
@@ -449,12 +478,7 @@ def calculate_dossier(inputs: DossieInputs) -> CalculatedDossier:
                     subtext="já descontado o repasse e créditos apurados",
                     tone="gain",
                 ),
-                KpiMetric(
-                    label="Crédito Invisível achado no extrato (OFX)",
-                    value_formatted=f"{fmt_brl(ofx_summary.credit_2027_annual)}/ano (2027)",
-                    subtext=f"chega a {fmt_brl(ofx_summary.credit_2033_annual)}/ano no IVA pleno (2033)",
-                    tone="neutral",
-                ),
+                kpi_ofx_card,
                 KpiMetric(
                     label="Alíquota efetiva no regime recomendado",
                     value_formatted=f"{(best_val / revenue) * 100:.2f}%".replace(".", ","),
@@ -656,20 +680,29 @@ def calculate_dossier(inputs: DossieInputs) -> CalculatedDossier:
         ir_sav_txt = _fmt_compact_brl(ir_sav_val)
         ofx_sav_txt = _fmt_compact_brl(ofx_sav_val)
         mg_str = f"{margin_gain_2027:.2f}".replace(".", ",")
+        no_ofx_uploaded = inputs.is_quick_simulation or (len(inputs.ofx_items) == 0)
         if choose_real:
             kpi0_label = (
                 "Economia imediata em 2027 (Real + OFX)"
                 if has_material_ofx
                 else "Economia em 2027 (Troca p/ Lucro Real)"
             )
-            kpi0_sub = f"+{mg_str} p.p. na margem · {ir_sav_txt} de IRPJ/CSLL + {ofx_sav_txt} do extrato"
+            kpi0_sub = (
+                f"+{mg_str} p.p. na margem · economia de IRPJ/CSLL (sem extrato enviado)"
+                if no_ofx_uploaded
+                else f"+{mg_str} p.p. na margem · {ir_sav_txt} de IRPJ/CSLL + {ofx_sav_txt} do extrato"
+            )
         else:
             kpi0_label = (
                 "Economia imediata em 2027 (Créditos OFX)"
                 if has_material_ofx
-                else "Economia em 2027 (Presumido + Extrato)"
+                else ("Economia em 2027 (Simulação Direcional)" if no_ofx_uploaded else "Economia em 2027 (Presumido + Extrato)")
             )
-            kpi0_sub = f"+{mg_str} p.p. na margem · Extrato confirmado: {ofx_sav_txt}/ano"
+            kpi0_sub = (
+                "Sem extrato enviado · suba XML/OFX na Etapa 1 para auditar créditos"
+                if no_ofx_uploaded
+                else f"+{mg_str} p.p. na margem · Extrato confirmado: {ofx_sav_txt}/ano"
+            )
 
         kpis = [
             KpiMetric(
@@ -849,6 +882,15 @@ def generate_default_editorial(inputs: DossieInputs, calc: CalculatedDossier) ->
     c33 = fmt_brl(calc.ofx_summary.credit_2033_annual)
     mat = calc.materiality
 
+    no_ofx_uploaded = inputs.is_quick_simulation or (len(inputs.ofx_items) == 0)
+    audit_files_step = ActionStep(
+        title="Auditar XMLs de compras e extrato bancário (OFX):",
+        body=(
+            "Subir as notas de entrada e extratos dos últimos meses para identificar gastos operacionais "
+            "(aluguel PJ, insumos, equipamentos, software) que geram crédito de CBS/IBS e refinar o diagnóstico."
+        ),
+    )
+
     if calc.layout_variant == "simples_b2b":
         sp_27 = calc.regime_rows[0].year_2027.amount or 0.0
         sh_hoje_27 = calc.regime_rows[1].year_2027.amount or 0.0
@@ -877,12 +919,19 @@ def generate_default_editorial(inputs: DossieInputs, calc: CalculatedDossier) ->
             )
         elif calc.recommended_regime_key == "simples_padrao":
             verdict_title = "Recomendação: Permanecer no Simples Nacional Padrão + Estratégia de Preço Líquido B2B"
-            verdict_desc = (
-                f"Migrar no susto para o Simples Híbrido (pagar CBS/IBS por fora) elevaria sua conta tributária em até "
-                f"+{diff_hoje}/ano em 2027 (ou +{diff_ofx}/ano mesmo formalizando as compras do extrato bancário), "
-                f"porque folha salarial não gera crédito tributário. Ajustando o preço pelo custo líquido do cliente, "
-                f"você empata com concorrentes do Lucro Real sem aumentar seu imposto."
-            )
+            if no_ofx_uploaded or round(sh_ofx_27) == round(sh_hoje_27):
+                verdict_desc = (
+                    f"Migrar no susto para o Simples Híbrido (pagar CBS/IBS por fora) elevaria sua conta tributária em "
+                    f"+{diff_hoje}/ano em 2027, porque folha salarial não gera crédito tributário. Ajustando o preço pelo "
+                    f"custo líquido do cliente, você empata com concorrentes do Lucro Real sem aumentar seu imposto."
+                )
+            else:
+                verdict_desc = (
+                    f"Migrar no susto para o Simples Híbrido (pagar CBS/IBS por fora) elevaria sua conta tributária em até "
+                    f"+{diff_hoje}/ano em 2027 (ou +{diff_ofx}/ano mesmo formalizando as compras do extrato bancário), "
+                    f"porque folha salarial não gera crédito tributário. Ajustando o preço pelo custo líquido do cliente, "
+                    f"você empata com concorrentes do Lucro Real sem aumentar seu imposto."
+                )
             step1 = ActionStep(
                 title="Manter o Simples Padrão na janela de 01 a 31/03/2027:",
                 body=(
@@ -893,7 +942,10 @@ def generate_default_editorial(inputs: DossieInputs, calc: CalculatedDossier) ->
         else:
             verdict_title = f"Recomendação: Avaliar Migração para {calc.recommended_regime_label}"
             verdict_desc = (
-                f"Com o perfil atual de compras formalizadas ({ofx_tot}/ano de despesas no extrato), a apuração no regime "
+                f"Com os parâmetros informados nesta simulação direcional, a apuração no regime recomendado apresenta menor "
+                f"desembolso estimado já em 2027. Antes da decisão final, suba os XMLs e o extrato OFX/CSV para auditar créditos reais."
+                if no_ofx_uploaded
+                else f"Com o perfil atual de compras formalizadas ({ofx_tot}/ano de despesas no extrato), a apuração no regime "
                 f"recomendado apresenta menor desembolso estimado já em 2027. Antes da decisão final, valide a exigência "
                 f"de nota fiscal junto aos principais fornecedores."
             )
@@ -904,6 +956,18 @@ def generate_default_editorial(inputs: DossieInputs, calc: CalculatedDossier) ->
                     "a nova tabela de preço líquido pós-crédito antes do fechamento da janela fiscal."
                 ),
             )
+
+        step3 = (
+            audit_files_step
+            if (no_ofx_uploaded or calc.ofx_summary.eligible_total_annual <= 0)
+            else ActionStep(
+                title="Implantar a regra \"Só paga com Nota Fiscal\" no contas a pagar:",
+                body=(
+                    f"Exigir NF-e/NFS-e nos {ofx_tot}/ano de despesas recorrentes achadas no extrato (aluguel PJ, SaaS, "
+                    f"anúncios e prestadores), deixando a operação pronta para capturar {c27} a {c33}/ano em créditos caso migre no futuro."
+                ),
+            )
+        )
 
         rev_m = f"R$ {inputs.annual_revenue / 1_000_000:.2f}M".replace(".", ",")
         return EditorialConfig(
@@ -924,13 +988,7 @@ def generate_default_editorial(inputs: DossieInputs, calc: CalculatedDossier) ->
                         "transferido pelo Simples — evitando perder contratos por comparação errada com notas de concorrentes no Regime Regular."
                     ),
                 ),
-                ActionStep(
-                    title="Implantar a regra \"Só paga com Nota Fiscal\" no contas a pagar:",
-                    body=(
-                        f"Exigir NF-e/NFS-e nos {ofx_tot}/ano de despesas recorrentes achadas no extrato (aluguel PJ, SaaS, "
-                        f"anúncios e prestadores), deixando a operação pronta para capturar {c27} a {c33}/ano em créditos caso migre no futuro."
-                    ),
-                ),
+                step3,
             ],
             audit_footer=(
                 f"Projeção direcional baseada na LC 214/2025 e CBS "
@@ -951,6 +1009,7 @@ def generate_default_editorial(inputs: DossieInputs, calc: CalculatedDossier) ->
     sav27 = fmt_brl(dec.total_savings_2027)
     sav33 = fmt_brl(dec.total_savings_2033)
     margin_pct = f"{(inputs.lair_annual / inputs.annual_revenue) * 100:.1f}%".replace(".", ",")
+    presumed_lbl = "32%" if inputs.sector == "servicos" else "8%–12%"
     ir_txt = _fmt_compact_brl(dec.irpj_csll_savings_annual)
     ofx_27_txt = _fmt_compact_brl(dec.ofx_savings_2027)
     ofx_33_txt = _fmt_compact_brl(dec.ofx_savings_2033)
@@ -960,7 +1019,13 @@ def generate_default_editorial(inputs: DossieInputs, calc: CalculatedDossier) ->
     pend_c27 = fmt_brl(calc.ofx_summary.pending_credit_2027_annual)
     wc_str = fmt_brl(calc.split_payment.estimated_working_capital)
     choose_real = calc.recommended_regime_key == "lucro_real_ofx"
+    eff_cbs_out = inputs.cbs_rate_2027 * max(0.0, 1.0 - (inputs.sector_reduction_pct / 100.0))
     cbs_str = f"{inputs.cbs_rate_2027 * 100:.1f}".replace(".", ",")
+    cbs_eff_str = (
+        f"{eff_cbs_out * 100:.1f}".replace(".", ",")
+        if abs(eff_cbs_out * 1000 - round(eff_cbs_out * 1000)) < 0.05
+        else f"{eff_cbs_out * 100:.2f}".replace(".", ",")
+    )
     mg_str = f"{dec.margin_gain_pct_2027:.2f}".replace(".", ",")
 
     if choose_real and has_material_ofx:
@@ -971,8 +1036,8 @@ def generate_default_editorial(inputs: DossieInputs, calc: CalculatedDossier) ->
             else ""
         )
         v_desc = (
-            f"A partir de 2027, tanto o Lucro Presumido quanto o Lucro Real entram na mesma regra da CBS ({cbs_str}%). "
-            f"Como sua margem líquida real ({margin_pct}) é menor do que a presumida pelo governo (8%–12%), migrar para o "
+            f"A partir de 2027, tanto o Lucro Presumido quanto o Lucro Real entram na mesma regra da CBS ({cbs_eff_str}%). "
+            f"Como sua margem líquida real ({margin_pct}) é menor do que a presumida pelo governo ({presumed_lbl}), migrar para o "
             f"Lucro Real e capturar os créditos do extrato gera {sav27}/ano de economia em 2027 "
             f"(+{mg_str} ponto percentual no lucro) e {sav33}/ano em 2033.{pend_clause}"
         )
@@ -1003,20 +1068,31 @@ def generate_default_editorial(inputs: DossieInputs, calc: CalculatedDossier) ->
             if pend_n > 0
             else ""
         )
-        v_desc = (
-            f"Com margem líquida real ({margin_pct}) abaixo da presumida (8%–12%), migrar para o Lucro Real reduz o "
-            f"IRPJ/CSLL em {ir_txt}/ano — gerando {sav27}/ano de economia em 2027 (+{mg_str} p.p. na margem) e "
-            f"{sav33}/ano em 2033. O extrato confirmado soma só {ofx_27_txt}/ano em 2027.{pend_clause}"
-        )
-        pend_note = (
-            f" {pend_n} itens pendentes ({pend_tot}/ano) contam R$ 0 até confirmação."
-            if pend_n > 0
-            else ""
-        )
-        t_note = (
-            f"Quase toda a economia vem do IRPJ/CSLL no Lucro Real ({ir_txt}/ano sobre margem real de {margin_pct}); "
-            f"o extrato confirmado hoje soma apenas {ofx_27_txt}/ano em 2027 ({ofx_33_txt}/ano em 2033).{pend_note}"
-        )
+        if no_ofx_uploaded:
+            v_desc = (
+                f"Com margem líquida real ({margin_pct}) abaixo da presumida ({presumed_lbl}), migrar para o Lucro Real reduz o "
+                f"IRPJ/CSLL em {ir_txt}/ano — gerando {sav27}/ano de economia em 2027 (+{mg_str} p.p. na margem) e "
+                f"{sav33}/ano em 2033. Suba XMLs e extrato OFX/CSV para mapear créditos adicionais de CBS/IBS."
+            )
+            t_note = (
+                f"Nesta simulação direcional sem arquivos, toda a economia vem do IRPJ/CSLL no Lucro Real "
+                f"({ir_txt}/ano sobre margem real de {margin_pct}, abaixo da presunção de {presumed_lbl})."
+            )
+        else:
+            v_desc = (
+                f"Com margem líquida real ({margin_pct}) abaixo da presumida ({presumed_lbl}), migrar para o Lucro Real reduz o "
+                f"IRPJ/CSLL em {ir_txt}/ano — gerando {sav27}/ano de economia em 2027 (+{mg_str} p.p. na margem) e "
+                f"{sav33}/ano em 2033. O extrato confirmado soma só {ofx_27_txt}/ano em 2027.{pend_clause}"
+            )
+            pend_note = (
+                f" {pend_n} itens pendentes ({pend_tot}/ano) contam R$ 0 até confirmação."
+                if pend_n > 0
+                else ""
+            )
+            t_note = (
+                f"Quase toda a economia vem do IRPJ/CSLL no Lucro Real ({ir_txt}/ano sobre margem real de {margin_pct}); "
+                f"o extrato confirmado hoje soma apenas {ofx_27_txt}/ano em 2027 ({ofx_33_txt}/ano em 2033).{pend_note}"
+            )
         s1 = ActionStep(
             title="Avaliar a migração para o Lucro Real na virada de janeiro/2027:",
             body=(
@@ -1024,7 +1100,9 @@ def generate_default_editorial(inputs: DossieInputs, calc: CalculatedDossier) ->
                 f"estimada de {ir_txt}/ano, exigindo escrituração contábil completa — já estruturada pelo escritório."
             ),
         )
-        if pend_n > 0:
+        if no_ofx_uploaded:
+            s2 = audit_files_step
+        elif pend_n > 0:
             s2 = ActionStep(
                 title=f"Revisar {pend_n} itens pendentes no extrato ({pend_tot}/ano · R$ 0):",
                 body=(
@@ -1052,15 +1130,25 @@ def generate_default_editorial(inputs: DossieInputs, calc: CalculatedDossier) ->
             if pend_n > 0
             else ""
         )
-        v_desc = (
-            f"Com a margem operacional atual ({margin_pct}), o Lucro Presumido permanece competitivo no IRPJ/CSLL, e a "
-            f"formalização dos gastos confirmados no extrato ({ofx_tot}/ano) gera {c27}/ano de economia em CBS em 2027 "
-            f"e {c33}/ano em 2033.{pend_clause}"
-        )
-        t_note = (
-            f"A economia vem dos {ofx_tot}/ano confirmados no extrato bancário "
-            f"(+{c27}/ano em 2027 e +{c33}/ano em 2033), mantendo o IRPJ/CSLL presumido."
-        )
+        if no_ofx_uploaded:
+            v_desc = (
+                f"Com a margem operacional atual ({margin_pct}), o Lucro Presumido permanece competitivo no IRPJ/CSLL "
+                f"frente ao Lucro Real nesta simulação direcional sem arquivos. Suba XMLs e extrato OFX/CSV para auditar créditos de entrada."
+            )
+            t_note = (
+                f"Simulação direcional sem extrato bancário: mantendo o IRPJ/CSLL presumido e aplicando a CBS de saída "
+                f"de {cbs_eff_str}% em 2027."
+            )
+        else:
+            v_desc = (
+                f"Com a margem operacional atual ({margin_pct}), o Lucro Presumido permanece competitivo no IRPJ/CSLL, e a "
+                f"formalização dos gastos confirmados no extrato ({ofx_tot}/ano) gera {c27}/ano de economia em CBS em 2027 "
+                f"e {c33}/ano em 2033.{pend_clause}"
+            )
+            t_note = (
+                f"A economia vem dos {ofx_tot}/ano confirmados no extrato bancário "
+                f"(+{c27}/ano em 2027 e +{c33}/ano em 2033), mantendo o IRPJ/CSLL presumido."
+            )
         s1 = ActionStep(
             title="Confirmar manutenção do Lucro Presumido na apuração de IRPJ/CSLL:",
             body=(
@@ -1068,12 +1156,16 @@ def generate_default_editorial(inputs: DossieInputs, calc: CalculatedDossier) ->
                 "que justifique migração futura ao Lucro Real."
             ),
         )
-        s2 = ActionStep(
-            title=f"Exigir CT-e e NF-e/NFS-e nos {ofx_tot}/ano do extrato bancário (OFX):",
-            body=(
-                f"Travar pagamentos sem documento fiscal idôneo libera +{ofx_27_txt}/ano de crédito em 2027 "
-                f"(e +{ofx_33_txt}/ano em 2033) direto no fluxo de apuração."
-            ),
+        s2 = (
+            audit_files_step
+            if no_ofx_uploaded
+            else ActionStep(
+                title=f"Exigir CT-e e NF-e/NFS-e nos {ofx_tot}/ano do extrato bancário (OFX):",
+                body=(
+                    f"Travar pagamentos sem documento fiscal idôneo libera +{ofx_27_txt}/ano de crédito em 2027 "
+                    f"(e +{ofx_33_txt}/ano em 2033) direto no fluxo de apuração."
+                ),
+            )
         )
         page2_badge = "Virada Jan/2027 · Otimização OFX" if has_material_ofx else "Virada Jan/2027 · Direcional"
 
@@ -1103,7 +1195,13 @@ def generate_default_editorial(inputs: DossieInputs, calc: CalculatedDossier) ->
         )
         page2_badge = "Virada Jan/2027 · Custo-Benefício"
 
-    sup_word = "fornecedor substituível" if inputs.simples_supplier_count == 1 else "fornecedores substituíveis"
+    if inputs.simples_supplier_count == 0:
+        sup_clause = "e mapear cotações de fornecedores pelo custo líquido pós-crédito."
+    elif inputs.simples_supplier_count == 1:
+        sup_clause = "e mapear cotações pelo custo líquido pós-crédito em 1 fornecedor substituível."
+    else:
+        sup_clause = f"e mapear cotações pelo custo líquido pós-crédito nos {inputs.simples_supplier_count} fornecedores substituíveis."
+
     return EditorialConfig(
         verdict_eyebrow=v_eyebrow,
         verdict_title=v_title[:110],
@@ -1115,8 +1213,8 @@ def generate_default_editorial(inputs: DossieInputs, calc: CalculatedDossier) ->
             ActionStep(
                 title=f"Preparar reserva de {wc_str} de capital de giro e revisar fornecedores do Simples:",
                 body=(
-                    f"Formar colchão de liquidez para a entrada do Split Payment (piloto em 2027 / obrigatório em 2028) e "
-                    f"mapear cotações pelo custo líquido pós-crédito nos {inputs.simples_supplier_count} {sup_word}."
+                    f"Formar colchão de liquidez para a entrada do Split Payment (piloto em 2027 / obrigatório em 2028) "
+                    f"{sup_clause}"
                 ),
             ),
         ],

@@ -570,11 +570,19 @@ function renderStateToControls(state) {
 function updateCoverageToggleLabel(open) {
   const btn = el("btnCoverageToggle");
   if (!btn || !currentState) return;
+  const arrow = open ? "▴" : "▾";
+  const isQuick = Boolean(currentState.inputs && currentState.inputs.is_quick_simulation);
+  if (isQuick) {
+    btn.textContent = `Simulação direcional · Sem arquivos (0 XML / 0 OFX) ${arrow}`;
+    btn.classList.add("amber");
+    btn.classList.remove("green");
+    btn.setAttribute("aria-expanded", open ? "true" : "false");
+    return;
+  }
   const score = currentState.calculated.reliability_score_pct;
   const factors = currentState.calculated.reliability_factors || [];
   const prefix = factors.length > 0 ? "⚠" : "●";
   const cta = factors.length > 0 ? "Como subir" : "Detalhes";
-  const arrow = open ? "▴" : "▾";
   btn.textContent = `${prefix} Cobertura dos arquivos: ${score}% · ${cta} ${arrow}`;
   btn.classList.toggle("amber", factors.length > 0);
   btn.classList.toggle("green", factors.length === 0);
@@ -612,6 +620,15 @@ function renderCoverageControls(state) {
 
   const isOpen = !drawer.classList.contains("hidden");
   updateCoverageToggleLabel(isOpen);
+
+  if (state.inputs && state.inputs.is_quick_simulation) {
+    if (sub) {
+      sub.textContent = "Este relatório foi gerado no Modo Rápido apenas com os parâmetros informados na Etapa 1.";
+    }
+    list.innerHTML =
+      '<div class="coverage-factor-card"><strong>Sem arquivos enviados (0 XML / 0 OFX):</strong> para auditar créditos nota a nota e encontrar gastos operacionais sem NF no extrato, volte à Etapa 1 e suba os XMLs e o extrato OFX/CSV da empresa.</div>';
+    return;
+  }
 
   const factors = state.calculated.reliability_factors || [];
   if (factors.length === 0) {
@@ -671,6 +688,7 @@ function renderMarkdownSafe(raw) {
   const lines = String(raw ?? "").replace(/\r\n/g, "\n").split("\n");
   const out = [];
   let listType = null;
+  let olNextIndex = 1;
   const closeList = () => {
     if (listType) {
       out.push(`</${listType}>`);
@@ -687,6 +705,7 @@ function renderMarkdownSafe(raw) {
     const hMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
     if (hMatch) {
       closeList();
+      olNextIndex = 1;
       const tag = hMatch[1].length <= 2 ? "h3" : "h4";
       out.push(`<${tag}>${inline(hMatch[2])}</${tag}>`);
       continue;
@@ -701,14 +720,18 @@ function renderMarkdownSafe(raw) {
       out.push(`<li>${inline(ulMatch[1])}</li>`);
       continue;
     }
-    const olMatch = trimmed.match(/^\d+\.\s+(.+)$/);
+    const olMatch = trimmed.match(/^(\d+)\.\s+(.+)$/);
     if (olMatch) {
-      if (listType !== "ol") {
+      const itemNum = parseInt(olMatch[1], 10);
+      if (listType !== "ol" || (Number.isFinite(itemNum) && itemNum !== olNextIndex)) {
         closeList();
-        out.push("<ol>");
+        const startAttr = Number.isFinite(itemNum) && itemNum > 1 ? ` start="${itemNum}"` : "";
+        out.push(`<ol${startAttr}>`);
         listType = "ol";
+        olNextIndex = Number.isFinite(itemNum) ? itemNum : 1;
       }
-      out.push(`<li>${inline(olMatch[1])}</li>`);
+      out.push(`<li>${inline(olMatch[2])}</li>`);
+      olNextIndex += 1;
       continue;
     }
     closeList();
